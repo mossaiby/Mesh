@@ -57,6 +57,7 @@ def test_mcp_server_config_parsing():
 @pytest.mark.asyncio
 async def test_mcp_client_session_sse_connect_and_tool_call(mock_engine):
     cfg = MCPServerConfig(
+        type="sse",
         url="http://localhost:8000/sse",
         headers={"Authorization": "Bearer test-key"}
     )
@@ -113,7 +114,7 @@ async def test_mcp_client_session_sse_connect_and_tool_call(mock_engine):
 
 @pytest.mark.asyncio
 async def test_mcp_client_session_sse_direct_post_response(mock_engine):
-    cfg = MCPServerConfig(url="http://localhost:8000/sse")
+    cfg = MCPServerConfig(type="sse", url="http://localhost:8000/sse")
     session = MCPClientSession("direct_service", cfg, config_mgr=mock_engine.config_mgr)
 
     sse_events = [

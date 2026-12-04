@@ -12,7 +12,7 @@ A modern, modular and hackable AI CLI harness written in Python. Mesh connects t
 - **Persistent Command History (`/history`)** — Cross-session terminal history persisted on disk in `.mesh/history.txt` with `↑` / `↓` arrow-key recall and inspection/clearing commands.
 - **Multi-Provider Support with Exponential Backoff & Retry** — Talk to OpenAI, Anthropic, Grok, OpenRouter, Ollama, LM Studio, vLLM, DeepSeek, or any OpenAI-compatible REST endpoint, all configured in `config.json`. Includes customizable exponential backoff with randomized jitter (`/config set retry`) for resilient API communication.
 - **Concurrent Read-Only Tool Execution** — When a model requests multiple tool calls in a turn, contiguous read-only operations (`read_file`, `glob_files`, `web_search`, `web_fetch`, `search_symbols`, `calculator`, `git_status`, `git_diff`, memory queries) run in parallel via `asyncio.gather()`, while mutating actions execute sequentially with strict state safety.
-- **Model Context Protocol Client (`/mcps`)** — Native support for both **stdio** (subprocesses) and **SSE (Server-Sent Events)** HTTP transports (`mcps.json`), allowing seamless integration with local binaries or remote GUI applications (e.g. Blender, databases, web services).
+- **Model Context Protocol Client (`/mcps`)** — Native support for **stdio** (subprocesses), **Streamable HTTP**, and legacy **SSE (Server-Sent Events)** transports, configured in a standard `mcpServers`-format `mcps.json` with a JSON Schema (`mcps.schema.json`), allowing seamless integration with local binaries or remote services (e.g. Blender, databases, web services). See [MCP Servers](#-mcp-servers-mcpsjson).
 - **Background Symbol Indexing with Persistent Disk Cache (`.mesh/symbols.cache.json`)** — Polyglot Tree-sitter AST symbol indexing across 18 languages (Python, JS/TS/TSX, Rust, Go, C/C++, Java, C#, PHP, Ruby, Kotlin, Swift, Scala, Lua, Bash, Dart). Caches parsed symbols, line numbers, and docstrings to disk in `.mesh/symbols.cache.json` with `mtime`/size validation and runs incremental directory scans asynchronously in a background thread pool without blocking REPL interactions.
 - **Prefix-Cached Context Compaction (`/compact`)** — Compacts older conversation history using in-context prompt evaluation to maximize LLM prompt cache hits (saving up to 90% in token cost and latency), while preserving pinned goals, skills, and active tools.
 - **Accurate Token Accounting with `tiktoken`** — BPE tokenization for OpenAI/Anthropic/OpenRouter models with LRU encoding caching and graceful character-count fallback (`CHARS_PER_TOKEN = 4`) for precise context threshold triggers and compaction.
@@ -223,6 +223,31 @@ For the `anthropic` type a trailing `/v1` on the provider `base_url` is dropped 
 | `/project [map\|reload]` | View or reload project rules and repository map |
 | `/diff` / `/diff undo` | Display unified file diff or revert last edit |
 | `/git [init\|status\|diff\|commit\|push\|branch]` | Run native Git commands |
+
+---
+
+## 🧩 MCP Servers (`mcps.json`)
+
+`mcps.json` uses the common `mcpServers` format shared by Claude Code, Claude Desktop, Cursor and VS Code, so entries can be copied between them. `mcps.schema.json` (referenced via `$schema`) gives IDE autocompletion and validation.
+
+```json
+{
+  "$schema": "./mcps.schema.json",
+  "mcpServers": {
+    "local":  { "type": "stdio", "command": "uvx", "args": ["my-mcp-server"], "env": { "API_KEY": "..." } },
+    "remote": { "type": "http",  "url": "https://example.com/mcp", "headers": { "Authorization": "Bearer ..." } },
+    "legacy": { "type": "sse",   "url": "http://localhost:8000/sse" }
+  }
+}
+```
+
+| `type` | Transport | Fields |
+| :--- | :--- | :--- |
+| `stdio` | Local subprocess over stdin/stdout | `command`, `args`, `env` |
+| `http` (alias `streamable-http`) | Streamable HTTP, the current MCP remote transport | `url`, `headers` |
+| `sse` | Legacy HTTP+SSE transport | `url`, `headers` |
+
+If `type` is omitted, an entry with `command` is treated as `stdio`; an entry with only `url` tries Streamable HTTP first and falls back to SSE if the server rejects it. Set `type` explicitly for portability: some clients (e.g. Claude Code) reject a `url` entry without one. A malformed entry is reported in `/mcps` without stopping the other servers from loading; keys other clients use (e.g. `disabled`) are ignored.
 
 ---
 

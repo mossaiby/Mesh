@@ -1,4 +1,5 @@
 {
+  "$schema": "./mcps.schema.json",
   "mcpServers": {
     "connect4": {
       "command": "python",

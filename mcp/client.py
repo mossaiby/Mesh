@@ -6,9 +6,9 @@ import sys
 import shutil
 import subprocess
 import urllib.parse
-from typing import Dict, List, Any, Optional
+from typing import Dict, List, Any, Literal, Optional
 import httpx
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from tools.base import BaseTool
 from tools.registry import ToolRegistry
 from version import __version__
@@ -39,17 +39,92 @@ def _cleanup_all_mcp_sessions():
 atexit.register(_cleanup_all_mcp_sessions)
 
 
+MCP_TRANSPORT_TYPES = ("stdio", "http", "streamable-http", "sse")
+
+# Protocol revision requested over Streamable HTTP (the transport was
+# introduced in 2025-03-26). stdio/SSE keep requesting 2024-11-05.
+HTTP_PROTOCOL_VERSION = "2025-06-18"
+
+
 class MCPServerConfig(BaseModel):
-    command: Optional[str] = None
-    args: List[str] = Field(default_factory=list)
-    env: Optional[Dict[str, str]] = None
-    url: Optional[str] = None
-    headers: Optional[Dict[str, str]] = None
-    type: Optional[str] = None
+    """One entry of mcps.json's `mcpServers`, in the de facto format shared
+    by Claude Code, Claude Desktop, Cursor, VS Code (.mcp.json) and others.
+    Unknown keys other clients use are ignored rather than rejected."""
+    model_config = ConfigDict(json_schema_extra={
+        "anyOf": [{"required": ["command"]}, {"required": ["url"]}],
+        "allOf": [
+            {
+                "if": {"properties": {"type": {"const": "stdio"}}, "required": ["type"]},
+                "then": {"required": ["command"]}
+            },
+            {
+                "if": {"properties": {"type": {"enum": ["http", "streamable-http", "sse"]}}, "required": ["type"]},
+                "then": {"required": ["url"]}
+            }
+        ]
+    })
+
+    type: Optional[Literal["stdio", "http", "streamable-http", "sse"]] = Field(
+        default=None,
+        description="Transport: 'stdio' (local subprocess), 'http' (Streamable HTTP; 'streamable-http' is an alias) "
+                    "or 'sse' (legacy HTTP+SSE). If omitted: 'stdio' when 'command' is set; when only 'url' is set, "
+                    "Streamable HTTP is tried first with a fallback to SSE."
+    )
+    command: Optional[str] = Field(default=None, description="stdio: executable to launch.")
+    args: List[str] = Field(default_factory=list, description="stdio: command-line arguments.")
+    env: Optional[Dict[str, str]] = Field(default=None, description="stdio: extra environment variables for the server process.")
+    url: Optional[str] = Field(default=None, description="http/sse: server endpoint URL.")
+    headers: Optional[Dict[str, str]] = Field(default=None, description="http/sse: extra HTTP headers, e.g. Authorization.")
+
+    @property
+    def transport(self) -> str:
+        """Effective transport: 'stdio', 'http', 'sse', 'auto' (url without
+        a type: HTTP, falling back to SSE), or '' when neither command nor
+        url is set."""
+        if self.type == "streamable-http":
+            return "http"
+        if self.type:
+            return self.type
+        if self.command:
+            return "stdio"
+        if self.url:
+            return "auto"
+        return ""
 
 
 class MCPConfig(BaseModel):
-    mcpServers: Dict[str, MCPServerConfig] = Field(default_factory=dict)
+    model_config = ConfigDict(populate_by_name=True)
+
+    schema_url: Optional[str] = Field(
+        default=None,
+        alias="$schema",
+        description="JSON Schema URI for IDE validation and autocompletion in mcps.json."
+    )
+    mcpServers: Dict[str, MCPServerConfig] = Field(default_factory=dict, description="MCP servers, keyed by name.")
+
+
+class _HTTPStatusError(RuntimeError):
+    def __init__(self, status_code: int, message: str):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def generate_mcps_schema(filepath: Optional[str] = None) -> Dict[str, Any]:
+    """Generates a JSON Schema (Draft 2020-12) for mcps.json and saves it to
+    filepath (default: mcps.schema.json next to the app)."""
+    schema = MCPConfig.model_json_schema(by_alias=True)
+    schema["$schema"] = "https://json-schema.org/draft/2020-12/schema"
+    schema["title"] = "Mesh MCP Servers Schema"
+    schema["description"] = "JSON Schema for Mesh's mcps.json (the common 'mcpServers' format)."
+    if filepath is None:
+        filepath = os.path.join(APP_ROOT, "mcps.schema.json")
+    try:
+        with open(filepath, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(schema, f, indent=2)
+            f.write("\n")
+    except Exception:
+        pass
+    return schema
 
 
 class MCPToolAdapter(BaseTool):
@@ -68,14 +143,20 @@ class MCPToolAdapter(BaseTool):
 
 
 class MCPClientSession:
-    """Manages stdio subprocess or SSE HTTP transport and JSON-RPC messaging for an MCP server."""
+    """Manages an MCP server connection (stdio subprocess, Streamable HTTP,
+    or legacy HTTP+SSE) and its JSON-RPC messaging."""
     def __init__(self, name: str, config: MCPServerConfig, config_mgr: Optional[Any] = None):
         self.name = name
         self.config = config
         self._config_mgr = config_mgr
         self.process: Optional[asyncio.subprocess.Process] = None
-        self.transport_type: str = "sse" if config.url else "stdio"
+        transport = config.transport
+        self.transport_type: str = "http" if transport == "auto" else (transport or "stdio")
         self._http_client: Optional[httpx.AsyncClient] = None
+        # Streamable HTTP state: session id assigned by the server at
+        # initialize, and the negotiated protocol revision.
+        self._mcp_session_id: Optional[str] = None
+        self._protocol_version: Optional[str] = None
         self._post_url: Optional[str] = None
         self._endpoint_event: asyncio.Event = asyncio.Event()
         self._request_id = 0
@@ -89,15 +170,161 @@ class MCPClientSession:
         self._sse_task: Optional[asyncio.Task] = None
 
     async def connect(self) -> bool:
-        if self.config.url:
-            self.transport_type = "sse"
-            return await self._connect_sse()
-        elif self.config.command:
+        transport = self.config.transport
+
+        if transport == "stdio":
+            if not self.config.command:
+                self.error_message = "Transport 'stdio' requires 'command' in server configuration."
+                return False
             self.transport_type = "stdio"
             return await self._connect_stdio()
-        else:
-            self.error_message = "MCP server configuration must provide either 'command' (stdio) or 'url' (SSE)."
+
+        if transport in ("http", "sse", "auto") and not self.config.url:
+            self.error_message = f"Transport '{self.config.type}' requires 'url' in server configuration."
             return False
+
+        if transport == "sse":
+            self.transport_type = "sse"
+            return await self._connect_sse()
+
+        if transport == "http":
+            self.transport_type = "http"
+            return await self._connect_http()
+
+        if transport == "auto":
+            # No 'type' given: per the MCP spec's backwards-compatibility
+            # guidance, try Streamable HTTP first and fall back to the
+            # legacy HTTP+SSE transport if the server rejects the POST.
+            self.transport_type = "http"
+            if await self._connect_http(fallback_on_4xx=True):
+                return True
+            if self.transport_type != "sse":
+                return False
+            self.error_message = None
+            return await self._connect_sse()
+
+        self.error_message = "MCP server configuration must provide either 'command' (stdio) or 'url' (http/sse)."
+        return False
+
+    def _http_headers(self) -> Dict[str, str]:
+        headers = {
+            "Content-Type": "application/json",
+            "Accept": "application/json, text/event-stream",
+        }
+        if self.config.headers:
+            headers.update(self.config.headers)
+        if self._mcp_session_id:
+            headers["Mcp-Session-Id"] = self._mcp_session_id
+        if self._protocol_version:
+            headers["MCP-Protocol-Version"] = self._protocol_version
+        return headers
+
+    def _ensure_http_client(self, timeout: float) -> httpx.AsyncClient:
+        if not self._http_client or getattr(self._http_client, "is_closed", False):
+            self._http_client = httpx.AsyncClient(timeout=timeout, follow_redirects=True)
+        return self._http_client
+
+    async def _connect_http(self, fallback_on_4xx: bool = False) -> bool:
+        """Streamable HTTP: every client message is a POST to the single
+        endpoint; the reply is either a JSON body or an SSE stream."""
+        mcp_timeout = self._config_mgr.config.timeouts.mcp if self._config_mgr else default_timeout("mcp")
+        self._mcp_session_id = None
+        self._protocol_version = None
+        _ACTIVE_MCP_SESSIONS.append(self)
+
+        try:
+            init_res = await self._send_request("initialize", {
+                "protocolVersion": HTTP_PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "Mesh", "version": __version__}
+            }, timeout=mcp_timeout)
+            self._protocol_version = init_res.get("protocolVersion") or HTTP_PROTOCOL_VERSION
+
+            await self._send_notification("notifications/initialized", {})
+
+            tools_res = await self._send_request("tools/list", {}, timeout=mcp_timeout)
+            if "tools" in tools_res:
+                self.tools = tools_res["tools"]
+
+            self.is_connected = True
+            return True
+
+        except _HTTPStatusError as e:
+            if fallback_on_4xx and 400 <= e.status_code < 500:
+                # Old HTTP+SSE server: the caller retries over SSE.
+                self.transport_type = "sse"
+                if self in _ACTIVE_MCP_SESSIONS:
+                    _ACTIVE_MCP_SESSIONS.remove(self)
+                return False
+            self.error_message = f"MCP HTTP initialization failed: {e}"
+            await self.close()
+            return False
+        except Exception as e:
+            self.error_message = f"MCP HTTP initialization failed: {e or type(e).__name__}"
+            await self.close()
+            return False
+
+    async def _http_exchange(self, message: Dict[str, Any], timeout: float) -> Optional[Dict[str, Any]]:
+        """POSTs one JSON-RPC message over Streamable HTTP. For a request,
+        returns the JSON-RPC response with the matching id; for a
+        notification, returns None once the server accepts it."""
+        client = self._ensure_http_client(timeout)
+        req_id = message.get("id")
+
+        async with client.stream("POST", self.config.url, json=message,
+                                 headers=self._http_headers(), timeout=timeout) as resp:
+            if resp.status_code >= 400:
+                body = (await resp.aread()).decode("utf-8", errors="replace").strip()
+                if resp.status_code == 404 and self._mcp_session_id:
+                    raise _HTTPStatusError(404, "MCP session expired (HTTP 404); reconnect the server.")
+                raise _HTTPStatusError(resp.status_code, f"HTTP {resp.status_code}: {body[:300]}")
+
+            session_id = resp.headers.get("mcp-session-id")
+            if session_id and not self._mcp_session_id:
+                self._mcp_session_id = session_id
+
+            if req_id is None:
+                return None
+
+            content_type = resp.headers.get("content-type", "").lower()
+            if "text/event-stream" in content_type:
+                data_lines: List[str] = []
+                async for line in resp.aiter_lines():
+                    line = line.rstrip("\r\n")
+                    if line.startswith("data:"):
+                        c = line[5:]
+                        data_lines.append(c[1:] if c.startswith(" ") else c)
+                        continue
+                    if line or not data_lines:
+                        continue
+                    data_str, data_lines = "\n".join(data_lines), []
+                    found = self._match_response(data_str, req_id)
+                    if found is not None:
+                        return found
+                if data_lines:
+                    found = self._match_response("\n".join(data_lines), req_id)
+                    if found is not None:
+                        return found
+                raise RuntimeError("MCP HTTP stream ended without a response.")
+
+            found = self._match_response((await resp.aread()).decode("utf-8", errors="replace"), req_id)
+            if found is None:
+                raise RuntimeError("MCP HTTP response did not contain a JSON-RPC result.")
+            return found
+
+    @staticmethod
+    def _match_response(data_str: str, req_id: Any) -> Optional[Dict[str, Any]]:
+        """Finds the JSON-RPC response for req_id in a JSON payload (a single
+        message or a batch). Server-initiated requests/notifications sharing
+        the stream are skipped."""
+        try:
+            payload = json.loads(data_str)
+        except (json.JSONDecodeError, ValueError):
+            return None
+        for msg in payload if isinstance(payload, list) else [payload]:
+            if isinstance(msg, dict) and msg.get("id") == req_id and ("result" in msg or "error" in msg):
+                return msg
+        return None
 
     async def _connect_stdio(self) -> bool:
         proc_env = os.environ.copy()
@@ -312,6 +539,15 @@ class MCPClientSession:
             "params": params
         }
 
+        if self.transport_type == "http":
+            if not self.config.url:
+                raise RuntimeError(f"Cannot send request: no URL configured for server '{self.name}'.")
+            resp = await asyncio.wait_for(self._http_exchange(req, timeout), timeout=timeout)
+            if resp.get("error") is not None:
+                err = resp["error"]
+                raise RuntimeError(err.get("message", "MCP Error") if isinstance(err, dict) else str(err))
+            return resp.get("result", {})
+
         fut = asyncio.get_running_loop().create_future()
         self._pending_requests[req_id] = fut
 
@@ -378,6 +614,14 @@ class MCPClientSession:
             data = json.dumps(req) + "\n"
             self.process.stdin.write(data.encode('utf-8'))
             await self.process.stdin.drain()
+
+        elif self.transport_type == "http":
+            if not self.config.url:
+                return
+            try:
+                await self._http_exchange(req, timeout=10.0)
+            except Exception:
+                pass
 
         elif self.transport_type == "sse":
             if not self._post_url:
@@ -469,6 +713,16 @@ class MCPClientSession:
                 fut.cancel()
         self._pending_requests.clear()
 
+        if self.transport_type == "http" and self._mcp_session_id and self._http_client \
+                and not getattr(self._http_client, "is_closed", False):
+            # Streamable HTTP: tell the server to end the session. Servers
+            # that don't allow this answer 405, which is fine to ignore.
+            try:
+                await self._http_client.delete(self.config.url, headers=self._http_headers(), timeout=2.0)
+            except Exception:
+                pass
+        self._mcp_session_id = None
+
         if self._http_client and not getattr(self._http_client, "is_closed", False):
             try:
                 await self._http_client.aclose()
@@ -520,17 +774,43 @@ class MCPManager:
         self.adapters: Dict[str, List[MCPToolAdapter]] = {}
         self.enabled_servers: Dict[str, bool] = {}
         self.global_enabled: bool = True
+        # Server entries in mcps.json that failed validation, name -> reason.
+        self.config_errors: Dict[str, str] = {}
 
     def load_config(self) -> MCPConfig:
+        """Parses mcps.json. Each server entry is validated on its own, so a
+        malformed entry is reported in config_errors instead of preventing
+        every other server from loading."""
+        self.config_errors = {}
+        schema_path = os.path.join(os.path.dirname(self.filepath) or APP_ROOT, "mcps.schema.json")
+        if not os.path.exists(schema_path):
+            generate_mcps_schema(schema_path)
+
         if not os.path.exists(self.filepath):
             return MCPConfig()
         with open(self.filepath, "r", encoding="utf-8") as f:
             data = json.load(f)
-        return MCPConfig(**data)
+
+        servers: Dict[str, MCPServerConfig] = {}
+        for name, raw in (data.get("mcpServers") or {}).items():
+            try:
+                servers[name] = MCPServerConfig.model_validate(raw)
+            except ValidationError as e:
+                self.config_errors[name] = "; ".join(
+                    f"{'.'.join(str(p) for p in err['loc']) or 'entry'}: {err['msg']}" for err in e.errors()
+                )
+        return MCPConfig(schema_url=data.get("$schema"), mcpServers=servers)
 
     async def initialize_all(self, tool_registry: ToolRegistry) -> None:
-        """Loads config, establishes MCP connections (stdio & SSE), builds adapters, and registers them."""
+        """Loads config, establishes MCP connections (stdio, Streamable HTTP & SSE), builds adapters, and registers them."""
         config = self.load_config()
+
+        for name, reason in self.config_errors.items():
+            session = MCPClientSession(name, MCPServerConfig(), config_mgr=self._config_mgr)
+            session.error_message = f"Invalid configuration in mcps.json: {reason}"
+            self.sessions[name] = session
+            self.adapters[name] = []
+            self.enabled_servers[name] = True
 
         for name, server_cfg in config.mcpServers.items():
             session = MCPClientSession(name, server_cfg, config_mgr=self._config_mgr)

@@ -1,0 +1,175 @@
+{
+  "$defs": {
+    "MCPServerConfig": {
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "stdio"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "command"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "http",
+                  "streamable-http",
+                  "sse"
+                ]
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "url"
+            ]
+          }
+        }
+      ],
+      "anyOf": [
+        {
+          "required": [
+            "command"
+          ]
+        },
+        {
+          "required": [
+            "url"
+          ]
+        }
+      ],
+      "description": "One entry of mcps.json's `mcpServers`, in the de facto format shared\nby Claude Code, Claude Desktop, Cursor, VS Code (.mcp.json) and others.\nUnknown keys other clients use are ignored rather than rejected.",
+      "properties": {
+        "type": {
+          "anyOf": [
+            {
+              "enum": [
+                "stdio",
+                "http",
+                "streamable-http",
+                "sse"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Transport: 'stdio' (local subprocess), 'http' (Streamable HTTP; 'streamable-http' is an alias) or 'sse' (legacy HTTP+SSE). If omitted: 'stdio' when 'command' is set; when only 'url' is set, Streamable HTTP is tried first with a fallback to SSE.",
+          "title": "Type"
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "stdio: executable to launch.",
+          "title": "Command"
+        },
+        "args": {
+          "description": "stdio: command-line arguments.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Args",
+          "type": "array"
+        },
+        "env": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "stdio: extra environment variables for the server process.",
+          "title": "Env"
+        },
+        "url": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "http/sse: server endpoint URL.",
+          "title": "Url"
+        },
+        "headers": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "http/sse: extra HTTP headers, e.g. Authorization.",
+          "title": "Headers"
+        }
+      },
+      "title": "MCPServerConfig",
+      "type": "object"
+    }
+  },
+  "properties": {
+    "$schema": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "JSON Schema URI for IDE validation and autocompletion in mcps.json.",
+      "title": "$Schema"
+    },
+    "mcpServers": {
+      "additionalProperties": {
+        "$ref": "#/$defs/MCPServerConfig"
+      },
+      "description": "MCP servers, keyed by name.",
+      "title": "Mcpservers",
+      "type": "object"
+    }
+  },
+  "title": "Mesh MCP Servers Schema",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "JSON Schema for Mesh's mcps.json (the common 'mcpServers' format)."
+}

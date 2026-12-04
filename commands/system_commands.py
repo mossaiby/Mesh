@@ -613,7 +613,7 @@ async def cmd_context(engine: Any, args: List[str]):
             status = "[success]CONNECTED[/success]" if details["connected"] else "[error]DISCONNECTED[/error]"
             enabled_str = "[success]ENABLED[/success]" if details["enabled"] else "[error]DISABLED[/error]"
             if details.get("url"):
-                target_str = f"SSE: {details['url']}"
+                target_str = f"{str(details.get('transport') or 'http').upper()}: {details['url']}"
             elif details.get("command"):
                 target_str = f"stdio: {details['command']} {' '.join(details['args'])}"
             else:
@@ -778,7 +778,7 @@ async def cmd_mcps(engine: Any, args: List[str]):
         status = "[success]CONNECTED[/success]" if details["connected"] else "[error]DISCONNECTED[/error]"
         enabled_str = "[success]ENABLED[/success]" if details["enabled"] else "[error]DISABLED[/error]"
         if details.get("url"):
-            target_str = f"SSE: {details['url']}"
+            target_str = f"{str(details.get('transport') or 'http').upper()}: {details['url']}"
         elif details.get("command"):
             target_str = f"stdio: {details['command']} {' '.join(details['args'])}"
         else:
