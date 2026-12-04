@@ -264,22 +264,34 @@ Servers that declare the [skills extension](https://modelcontextprotocol.io/exte
 
 ### Your own skills for a server
 
-Skills you write for one server's tools go in that server's entry, under the Mesh-specific `skills` key (other MCP clients ignore it). Entries have the same fields as `skills.json`:
+Skills you write for one server's tools go in that server's entry, under the Mesh-specific `skills` key (other MCP clients ignore it). Either way, they apply only while the server is connected and enabled, so they disappear along with the tools they describe, and they are listed with ids `server:skill` in `/skills` and `/mcps`.
+
+**Skill folders (recommended).** List paths to [Agent Skills](https://agentskills.io) on disk; relative paths are taken from `mcps.json`'s folder. A path can be a `SKILL.md`, a directory holding one, or a folder whose subdirectories each hold one:
 
 ```json
 "etabs": {
   "command": "etabs-mcp",
-  "skills": {
-    "etabs-core-modeling": {
-      "enabled": true,
-      "description": "Session startup, units, stories, grids and geometry.",
-      "system_instruction": "# ETABS Core Session & Structural Modeling\n..."
-    }
+  "skills": ["D:\\Research\\ETABS-MCPServer\\skills"]
+}
+```
+
+At startup Mesh reads each `SKILL.md`'s frontmatter (`name`, `description`) and puts only those in the system prompt, under "MCP Server Skills". The model calls `load_mcp_skill` to read a skill's `SKILL.md` when a task needs it, and again with `file` for supporting files next to it (references, scripts, templates). Files are read from disk on every load, so edits to a skill's body take effect at once; a new skill or changed description needs a restart. Paths can't leave the skill's directory.
+
+**Inline skills.** Alternatively give an object with the same fields as `skills.json`:
+
+```json
+"skills": {
+  "etabs-core-modeling": {
+    "enabled": true,
+    "description": "Session startup, units, stories, grids and geometry.",
+    "system_instruction": "# ETABS Core Session & Structural Modeling\n..."
   }
 }
 ```
 
-Unlike `skills.json` skills, their instructions join the system prompt (under "MCP Server Skill Instructions") only while the server is connected and enabled, so they disappear along with the tools they describe. They are listed with ids `server:skill` in `/skills` and `/mcps`, and `/skills enable|disable <server:skill>` toggles one for the session without rewriting `mcps.json`; set `enabled` in the file to change the default.
+Their whole text is in the system prompt (under "MCP Server Skill Instructions") whenever the server is on, which costs context on every request.
+
+`/skills enable|disable <server:skill>` toggles either kind for the session without rewriting `mcps.json`; set `enabled` on an inline skill to change its default.
 
 ---
 

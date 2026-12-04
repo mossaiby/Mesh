@@ -7,17 +7,19 @@ import sys
 import shutil
 import subprocess
 import urllib.parse
-from typing import Dict, List, Any, Literal, Optional
+from typing import Dict, List, Any, Literal, Optional, Union
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from tools.base import BaseTool
 from tools.registry import ToolRegistry
 from mcp.skills import (
     SKILLS_EXTENSION,
+    LocalSkill,
     MCPSkill,
     MCPSkillTool,
     catalog_prompt,
     decode_resource_contents,
+    discover_local_skills,
     parse_skill_entry,
     verify_skill_file,
 )
@@ -133,10 +135,13 @@ class MCPServerConfig(BaseModel):
     env: Optional[Dict[str, str]] = Field(default=None, description="stdio: extra environment variables for the server process.")
     url: Optional[str] = Field(default=None, description="http/sse: server endpoint URL.")
     headers: Optional[Dict[str, str]] = Field(default=None, description="http/sse: extra HTTP headers, e.g. Authorization.")
-    skills: Dict[str, MCPConfiguredSkill] = Field(
+    skills: Union[List[str], Dict[str, MCPConfiguredSkill]] = Field(
         default_factory=dict,
-        description="Mesh extension: skills for this server's tools, keyed by name. Each one's instructions join the "
-                    "system prompt only while the server is connected and enabled. Other MCP clients ignore this key."
+        description="Mesh extension (other MCP clients ignore it): skills for this server's tools, used only while the "
+                    "server is connected and enabled. Either a list of paths (relative to mcps.json) to Agent Skill "
+                    "folders: a SKILL.md, a directory holding one, or a folder of such directories; only names and "
+                    "descriptions go into the system prompt and the model loads a skill when it needs it. Or an "
+                    "object of inline skills keyed by name, whose instructions are always in the system prompt."
     )
 
     @property
@@ -1030,14 +1035,39 @@ class MCPManager:
         # Skills written in mcps.json ('skills' key of a server entry):
         # id ('server:name') -> enabled, overriding the file for this session.
         self.configured_skill_state: Dict[str, bool] = {}
+        # Skill folders listed in mcps.json ('skills' as a list of paths),
+        # per server, and the problems found while scanning them.
+        self.local_skills: Dict[str, List[LocalSkill]] = {}
+        self.local_skill_errors: Dict[str, str] = {}
 
     # ---- Skills written for a server in mcps.json ----
 
+    def load_local_skills(self, server: str) -> None:
+        """Scans the skill folders a server's entry lists in mcps.json."""
+        self.local_skills.pop(server, None)
+        self.local_skill_errors.pop(server, None)
+        session = self.sessions.get(server)
+        if session is None or not isinstance(session.config.skills, list):
+            return
+        base_dir = os.path.dirname(self.filepath) or APP_ROOT
+        skills, problems = discover_local_skills(server, session.config.skills, base_dir)
+        self.local_skills[server] = skills
+        if problems:
+            self.local_skill_errors[server] = "Skill folders: " + "; ".join(problems)
+
+    def _local_skills_of(self, session: "MCPClientSession") -> List[LocalSkill]:
+        """A server's local skills, minus any whose id the server itself
+        already uses for a skill it offers (those are never replaced)."""
+        served = {s.qualified_name for s in session.skills}
+        return [s for s in self.local_skills.get(session.name, []) if s.qualified_name not in served]
+
     def configured_skills(self) -> List[Dict[str, Any]]:
-        """Every skill configured in mcps.json, as {id, server, name,
+        """Every inline skill configured in mcps.json, as {id, server, name,
         description, system_instruction, enabled}."""
         result = []
         for server, session in self.sessions.items():
+            if not isinstance(session.config.skills, dict):
+                continue
             for name, cfg in session.config.skills.items():
                 skill_id = f"{server}:{name}"
                 result.append({
@@ -1056,8 +1086,11 @@ class MCPManager:
 
     # ---- Skills offered by servers (io.modelcontextprotocol/skills) ----
 
-    def all_skills(self) -> List[MCPSkill]:
-        return [s for session in self.sessions.values() if session.is_connected for s in session.skills]
+    def all_skills(self) -> List[Union[MCPSkill, LocalSkill]]:
+        """Skills loaded on demand: those connected servers offer, and those
+        in skill folders mcps.json lists for them."""
+        return [s for session in self.sessions.values() if session.is_connected
+                for s in self._local_skills_of(session) + session.skills]
 
     def active_skills(self) -> List[MCPSkill]:
         """Skills of connected, enabled servers that the user hasn't disabled."""
@@ -1154,6 +1187,7 @@ class MCPManager:
         for name, server_cfg in config.mcpServers.items():
             session = MCPClientSession(name, server_cfg, config_mgr=self._config_mgr)
             self.sessions[name] = session
+            self.load_local_skills(name)
             self.adapters[name] = []
             self.enabled_servers[name] = True
 
@@ -1226,10 +1260,11 @@ class MCPManager:
                     for s in self.configured_skills() if s["server"] == name
                 ] + [
                     {"id": s.qualified_name, "name": s.name, "description": s.description,
-                     "enabled": s.qualified_name not in self.disabled_skills, "source": "server"}
-                    for s in session.skills
+                     "enabled": s.qualified_name not in self.disabled_skills,
+                     "source": "path" if isinstance(s, LocalSkill) else "server"}
+                    for s in self._local_skills_of(session) + session.skills
                 ],
-                "skills_error": session.skills_error,
+                "skills_error": "; ".join(e for e in (self.local_skill_errors.get(name), session.skills_error) if e) or None,
             }
         return info
 

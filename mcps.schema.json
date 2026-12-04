@@ -173,12 +173,22 @@
           "title": "Headers"
         },
         "skills": {
-          "additionalProperties": {
-            "$ref": "#/$defs/MCPConfiguredSkill"
-          },
-          "description": "Mesh extension: skills for this server's tools, keyed by name. Each one's instructions join the system prompt only while the server is connected and enabled. Other MCP clients ignore this key.",
-          "title": "Skills",
-          "type": "object"
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/MCPConfiguredSkill"
+              },
+              "type": "object"
+            }
+          ],
+          "description": "Mesh extension (other MCP clients ignore it): skills for this server's tools, used only while the server is connected and enabled. Either a list of paths (relative to mcps.json) to Agent Skill folders: a SKILL.md, a directory holding one, or a folder of such directories; only names and descriptions go into the system prompt and the model loads a skill when it needs it. Or an object of inline skills keyed by name, whose instructions are always in the system prompt.",
+          "title": "Skills"
         }
       },
       "title": "MCPServerConfig",

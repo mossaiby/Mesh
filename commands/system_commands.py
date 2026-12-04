@@ -776,7 +776,7 @@ def _print_mcp_skills(details: Dict[str, Any]) -> None:
         console.print("  [accent]Skills:[/accent]")
         for sk in skills:
             state = "" if sk["enabled"] else " [error](disabled)[/error]"
-            source = " [dim](mcps.json)[/dim]" if sk.get("source") == "mcps.json" else ""
+            source = {"mcps.json": " [dim](mcps.json)[/dim]", "path": " [dim](skill folder)[/dim]"}.get(sk.get("source"), "")
             console.print(f"    {BULLET} [text]{escape(sk['id'])}[/text]{source}{state}: {escape(sk['description'])}")
     if details.get("skills_error"):
         console.print(f"  [warning]Skills: {escape(details['skills_error'])}[/warning]")
