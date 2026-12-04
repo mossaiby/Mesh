@@ -865,13 +865,7 @@ async def cmd_debug(engine: Any, args: List[str]):
 
 async def cmd_exit(engine: Any, args: List[str]):
     console.print("[warning]Closing MCP connections and exiting. Goodbye![/warning]")
-    if engine.session_manager.active_session_name:
-        engine.session_manager.save_session()
-    try:
-        await jobs.job_manager.stop_all()
-        await asyncio.wait_for(engine.mcp_manager.close_all(), timeout=3.0)
-    except Exception:
-        pass
+    await engine._shutdown()
     engine.is_running = False
 
 

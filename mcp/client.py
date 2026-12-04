@@ -499,6 +499,12 @@ class MCPClientSession:
                 except Exception:
                     pass
 
+        # Let the cancelled reader tasks actually finish, so none is still
+        # pending (and holding a pipe) when the event loop shuts down.
+        pending = [t for t in (self._reader_task, self._stderr_task, self._sse_task) if t]
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
 
 class MCPManager:
     """Manages parsing of mcps.json, server sessions, tool aggregation, and state toggles."""
@@ -594,5 +600,9 @@ class MCPManager:
         return info
 
     async def close_all(self):
-        for session in list(self.sessions.values()):
-            await session.close()
+        # Concurrently, so one slow server can't use up the caller's
+        # timeout and leave the others' processes un-reaped.
+        await asyncio.gather(
+            *(session.close() for session in list(self.sessions.values())),
+            return_exceptions=True
+        )
