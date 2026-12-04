@@ -103,6 +103,7 @@ class MeshEngine:
         self.event_registry = EventRegistry(self.turn_queue)
         self.tool_registry.event_registry = self.event_registry
         self._current_turn_task = None
+        self._shutdown_done = False
         self.debug_mode: bool = False
         self.subagent_distiller.debug_mode = self.debug_mode
         self.tools_enabled: bool = True
@@ -276,7 +277,7 @@ class MeshEngine:
         console.print(
             f"[brand]{LIGHTNING} Mesh: A Modern, Modular and Hackable AI Harness[/brand] "
             f"([dim]v{__import__('version').__version__}[/dim])\n"
-            f"Developed by [accent]Farshid Mossaiby[/accent] ([accent]https://github.com/mossaiby/Mesh[/accent])\n"
+            f"Developed by [accent]Farshid Mossaiby[/accent] https://github.com/mossaiby/Mesh\n"
         )
 
         session_start_result = await hooks.hook_manager.run_event("session_start", {})
@@ -367,21 +368,16 @@ class MeshEngine:
 
                 except (KeyboardInterrupt, EOFError):
                     console.print("\n[warning]Exiting...[/warning]")
-                    if self.session_manager.active_session_name:
-                        try:
-                            self.session_manager.save_session()
-                        except Exception:
-                            pass
-                    try:
-                        await jobs.job_manager.stop_all()
-                        await asyncio.wait_for(self.mcp_manager.close_all(), timeout=2.0)
-                    except Exception:
-                        pass
-                    except (KeyboardInterrupt, asyncio.CancelledError):
-                        pass
+                    await self._shutdown()
                     self.is_running = False
                     break
         finally:
+            # Also reached when the main task is cancelled (e.g. a real
+            # SIGINT during startup) without passing through the except
+            # above. MCP subprocesses must be reaped while the loop is still
+            # alive, or their transports are finalized after asyncio.run()
+            # closes it ("RuntimeError: Event loop is closed").
+            await self._shutdown()
             self.event_registry.shutdown()
             session_end_result = await hooks.hook_manager.run_event("session_end", {})
             for line in session_end_result["feedback"]:
@@ -398,7 +394,18 @@ class MeshEngine:
         if not self.turn_queue.empty():
             return await self.turn_queue.get()
 
-        input_task = asyncio.create_task(self.prompt_session.get_input_async())
+        async def _read_input():
+            # A KeyboardInterrupt raised inside a Task escapes the event loop
+            # outright instead of reaching the awaiting coroutine (asyncio
+            # special-cases it), which skips Mesh's shutdown path entirely.
+            # Hand it back as a value and re-raise it below, in the caller's
+            # own frame, where run()'s except clause can catch it.
+            try:
+                return await self.prompt_session.get_input_async(), None
+            except (KeyboardInterrupt, EOFError) as e:
+                return None, type(e)
+
+        input_task = asyncio.create_task(_read_input())
         queue_task = asyncio.create_task(self.turn_queue.get())
         try:
             done, _ = await asyncio.wait({input_task, queue_task}, return_when=asyncio.FIRST_COMPLETED)
@@ -423,8 +430,31 @@ class MeshEngine:
             await queue_task
         except asyncio.CancelledError:
             pass
-        user_input = input_task.result()  # may raise KeyboardInterrupt/EOFError; let it propagate
+        user_input, interrupt = input_task.result()
+        if interrupt is not None:
+            raise interrupt()  # KeyboardInterrupt/EOFError -> run()'s exit path
         return QueueItem(kind="user_input", payload=user_input)
+
+    async def _shutdown(self) -> None:
+        """Saves the active session and stops background jobs and MCP
+        servers. Idempotent: reached from both the Ctrl+C/EOF handler and
+        run()'s finally."""
+        if self._shutdown_done:
+            return
+        self._shutdown_done = True
+        if self.session_manager.active_session_name:
+            try:
+                self.session_manager.save_session()
+            except Exception:
+                pass
+        try:
+            await jobs.job_manager.stop_all()
+        except (Exception, asyncio.CancelledError):
+            pass
+        try:
+            await asyncio.wait_for(self.mcp_manager.close_all(), timeout=5.0)
+        except (Exception, asyncio.CancelledError):
+            pass
 
     async def _submit_user_message(self, user_input: str) -> None:
         formatted_input, _ = context_mentions.process_prompt_context_mentions(user_input, ".")
