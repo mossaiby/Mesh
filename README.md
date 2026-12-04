@@ -12,7 +12,7 @@ A modern, modular and hackable AI CLI harness written in Python. Mesh connects t
 - **Persistent Command History (`/history`)** — Cross-session terminal history persisted on disk in `.mesh/history.txt` with `↑` / `↓` arrow-key recall and inspection/clearing commands.
 - **Multi-Provider Support with Exponential Backoff & Retry** — Talk to OpenAI, Anthropic, Grok, OpenRouter, Ollama, LM Studio, vLLM, DeepSeek, or any OpenAI-compatible REST endpoint, all configured in `config.json`. Includes customizable exponential backoff with randomized jitter (`/config set retry`) for resilient API communication.
 - **Concurrent Read-Only Tool Execution** — When a model requests multiple tool calls in a turn, contiguous read-only operations (`read_file`, `glob_files`, `web_search`, `web_fetch`, `search_symbols`, `calculator`, `git_status`, `git_diff`, memory queries) run in parallel via `asyncio.gather()`, while mutating actions execute sequentially with strict state safety.
-- **Model Context Protocol Client (`/mcps`)** — Native support for **stdio** (subprocesses), **Streamable HTTP**, and legacy **SSE (Server-Sent Events)** transports, configured in a standard `mcpServers`-format `mcps.json` with a JSON Schema (`mcps.schema.json`), allowing seamless integration with local binaries or remote services (e.g. Blender, databases, web services). See [MCP Servers](#-mcp-servers-mcpsjson).
+- **Model Context Protocol Client (`/mcps`)** — Native support for **stdio** (subprocesses), **Streamable HTTP**, and legacy **SSE (Server-Sent Events)** transports, configured in a standard `mcpServers`-format `mcps.json` with a JSON Schema (`mcps.schema.json`). Speaks MCP protocol revision 2026-07-28 (`server/discover`) and falls back automatically for older servers, and supports **skills served by MCP servers** (the `io.modelcontextprotocol/skills` extension), allowing seamless integration with local binaries or remote services (e.g. Blender, databases, web services). See [MCP Servers](#-mcp-servers-mcpsjson).
 - **Background Symbol Indexing with Persistent Disk Cache (`.mesh/symbols.cache.json`)** — Polyglot Tree-sitter AST symbol indexing across 18 languages (Python, JS/TS/TSX, Rust, Go, C/C++, Java, C#, PHP, Ruby, Kotlin, Swift, Scala, Lua, Bash, Dart). Caches parsed symbols, line numbers, and docstrings to disk in `.mesh/symbols.cache.json` with `mtime`/size validation and runs incremental directory scans asynchronously in a background thread pool without blocking REPL interactions.
 - **Prefix-Cached Context Compaction (`/compact`)** — Compacts older conversation history using in-context prompt evaluation to maximize LLM prompt cache hits (saving up to 90% in token cost and latency), while preserving pinned goals, skills, and active tools.
 - **Accurate Token Accounting with `tiktoken`** — BPE tokenization for OpenAI/Anthropic/OpenRouter models with LRU encoding caching and graceful character-count fallback (`CHARS_PER_TOKEN = 4`) for precise context threshold triggers and compaction.
@@ -192,7 +192,7 @@ For the `anthropic` type a trailing `/v1` on the provider `base_url` is dropped 
 | `/context` | Display conversation context window, active tools, and MCP server states |
 | `/system [<text>]` | View or update the system prompt (or `/system clear`) |
 | `/tools [on\|off]` | List registered tools and schemas, or toggle tool execution |
-| `/skills enable\|disable <name>` | List registered skills, or toggle a skill |
+| `/skills enable\|disable <name>` | List registered skills (including skills from MCP servers, as `server:skill`), or toggle a skill |
 | `/dirs [add\|remove\|clear] [<path>]` | View or modify allowed working directories |
 | `/mcps [on\|off\|enable\|disable] [<server>]` | View or toggle Model Context Protocol servers |
 | `/compact` | Semantically summarize older conversation history using cached in-context prefixing |
@@ -248,6 +248,19 @@ For the `anthropic` type a trailing `/v1` on the provider `base_url` is dropped 
 | `sse` | Legacy HTTP+SSE transport | `url`, `headers` |
 
 If `type` is omitted, an entry with `command` is treated as `stdio`; an entry with only `url` tries Streamable HTTP first and falls back to SSE if the server rejects it. Set `type` explicitly for portability: some clients (e.g. Claude Code) reject a `url` entry without one. A malformed entry is reported in `/mcps` without stopping the other servers from loading; keys other clients use (e.g. `disabled`) are ignored.
+
+### Protocol versions
+
+Mesh speaks MCP revision **2026-07-28** and still works with older servers. Over stdio and Streamable HTTP it first sends `server/discover`; a server that answers is used statelessly (every request carries `_meta` with the protocol version, client info and capabilities). A server that rejects the method, or doesn't answer it within a few seconds, gets the older `initialize` handshake instead (2024-11-05 over stdio, 2025-06-18 over HTTP). SSE servers always use `initialize`. `/mcps` shows the protocol revision each server uses. Requests that need client input mid-call (`resultType: "input_required"`, for sampling/elicitation) are reported as errors; Mesh doesn't implement them yet.
+
+### Skills from MCP servers
+
+Servers that declare the [skills extension](https://modelcontextprotocol.io/extensions/skills/overview) (`io.modelcontextprotocol/skills`) ship their own [Agent Skills](https://agentskills.io): a `SKILL.md` plus supporting files, served as `skill://` resources. Nothing needs to be configured in `mcps.json`; Mesh lists them when it connects.
+
+- **Loaded on demand.** Only each skill's id and description go into the system prompt (under "MCP Server Skills"). The model calls the `load_mcp_skill` tool to read a skill's `SKILL.md`, and again with `file` for a supporting file it references.
+- **Ids are `server:skill`**, so same-named skills from different servers never replace each other or Mesh's own `skills.json` skills. A bare name works in `load_mcp_skill` only when one server offers it.
+- **Verified and marked untrusted.** Only files listed in the server's manifest can be read, paths can't leave the skill directory, and each file's size and SHA-256 digest (and `SKILL.md`'s frontmatter) must match what the server listed. Loaded content is tagged with its server and presented to the model as untrusted guidance; `allowed-tools` in a skill is ignored. Tools a skill tells the model to use still go through Mesh's usual safety guard.
+- **Toggling.** `/skills disable <server:skill>` hides one skill for the session; `/mcps disable <server>` hides a server's tools and skills together.
 
 ---
 

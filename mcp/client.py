@@ -1,5 +1,6 @@
 import asyncio
 import atexit
+import base64
 import json
 import os
 import sys
@@ -11,6 +12,15 @@ import httpx
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from tools.base import BaseTool
 from tools.registry import ToolRegistry
+from mcp.skills import (
+    SKILLS_EXTENSION,
+    MCPSkill,
+    MCPSkillTool,
+    catalog_prompt,
+    decode_resource_contents,
+    parse_skill_entry,
+    verify_skill_file,
+)
 from version import __version__
 from config import default_timeout, APP_ROOT
 
@@ -41,9 +51,45 @@ atexit.register(_cleanup_all_mcp_sessions)
 
 MCP_TRANSPORT_TYPES = ("stdio", "http", "streamable-http", "sse")
 
-# Protocol revision requested over Streamable HTTP (the transport was
-# introduced in 2025-03-26). stdio/SSE keep requesting 2024-11-05.
+# Current ("modern") protocol revision: stateless, no initialize handshake;
+# every request carries its version, client info and capabilities in _meta.
+MODERN_PROTOCOL_VERSION = "2026-07-28"
+# Revisions requested from older servers through the legacy initialize
+# handshake: Streamable HTTP needs 2025-03-26+, stdio/SSE use 2024-11-05.
 HTTP_PROTOCOL_VERSION = "2025-06-18"
+LEGACY_PROTOCOL_VERSION = "2024-11-05"
+
+_META_PREFIX = "io.modelcontextprotocol/"
+# JSON-RPC errors only modern servers send; seeing one means the server
+# speaks 2026-07-28+ and must not be sent an initialize handshake.
+ERR_HEADER_MISMATCH = -32020
+ERR_MISSING_CLIENT_CAPABILITY = -32021
+ERR_UNSUPPORTED_PROTOCOL_VERSION = -32022
+_MODERN_ERROR_CODES = {ERR_HEADER_MISMATCH, ERR_MISSING_CLIENT_CAPABILITY, ERR_UNSUPPORTED_PROTOCOL_VERSION}
+# How long to wait for a stdio server to answer server/discover before
+# assuming an older server that ignores unknown methods.
+STDIO_DISCOVER_TIMEOUT = 10.0
+# Requests whose Mcp-Name header carries a param (Streamable HTTP, 2026-07-28).
+_MCP_NAME_PARAM = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}
+
+
+class MCPError(RuntimeError):
+    """A JSON-RPC error returned by an MCP server."""
+    def __init__(self, message: str, code: Optional[int] = None, data: Any = None):
+        super().__init__(message)
+        self.code = code
+        self.data = data
+
+    @classmethod
+    def from_rpc(cls, err: Any) -> "MCPError":
+        if isinstance(err, dict):
+            return cls(str(err.get("message") or "MCP Error"), err.get("code"), err.get("data"))
+        return cls(str(err))
+
+    @property
+    def supported_versions(self) -> List[str]:
+        supported = self.data.get("supported") if isinstance(self.data, dict) else None
+        return [v for v in supported if isinstance(v, str)] if isinstance(supported, list) else []
 
 
 class MCPServerConfig(BaseModel):
@@ -103,10 +149,25 @@ class MCPConfig(BaseModel):
     mcpServers: Dict[str, MCPServerConfig] = Field(default_factory=dict, description="MCP servers, keyed by name.")
 
 
-class _HTTPStatusError(RuntimeError):
-    def __init__(self, status_code: int, message: str):
-        super().__init__(message)
+class _HTTPStatusError(MCPError):
+    """An HTTP error status from a Streamable HTTP POST. When the body was a
+    JSON-RPC error, its code and data are kept (modern servers answer e.g.
+    an unsupported version with HTTP 400 and error -32022)."""
+    def __init__(self, status_code: int, message: str, rpc_error: Optional[Dict[str, Any]] = None):
+        super().__init__(message,
+                         rpc_error.get("code") if rpc_error else None,
+                         rpc_error.get("data") if rpc_error else None)
         self.status_code = status_code
+        self.rpc_error = rpc_error
+
+
+def _header_value(value: str) -> str:
+    """Encodes an Mcp-* header value; non-ASCII, control characters or
+    surrounding whitespace use the spec's =?base64?...?= form."""
+    if value.isascii() and value.isprintable() and value == value.strip() \
+            and not (value.startswith("=?") and value.endswith("?=")):
+        return value
+    return "=?base64?" + base64.b64encode(value.encode("utf-8")).decode("ascii") + "?="
 
 
 def generate_mcps_schema(filepath: Optional[str] = None) -> Dict[str, Any]:
@@ -153,10 +214,19 @@ class MCPClientSession:
         transport = config.transport
         self.transport_type: str = "http" if transport == "auto" else (transport or "stdio")
         self._http_client: Optional[httpx.AsyncClient] = None
-        # Streamable HTTP state: session id assigned by the server at
-        # initialize, and the negotiated protocol revision.
+        # Legacy Streamable HTTP only: session id assigned at initialize.
         self._mcp_session_id: Optional[str] = None
+        # Protocol revision in use. MODERN_PROTOCOL_VERSION means the
+        # stateless 2026-07-28 protocol (_meta on every request).
         self._protocol_version: Optional[str] = None
+        self.server_capabilities: Dict[str, Any] = {}
+        self.server_info: Dict[str, Any] = {}
+        self.instructions: Optional[str] = None
+        # Skills extension (io.modelcontextprotocol/skills).
+        self.skills: List[MCPSkill] = []
+        self.skills_supported = False
+        self.skills_directory_read = False
+        self.skills_error: Optional[str] = None
         self._post_url: Optional[str] = None
         self._endpoint_event: asyncio.Event = asyncio.Event()
         self._request_id = 0
@@ -206,7 +276,157 @@ class MCPClientSession:
         self.error_message = "MCP server configuration must provide either 'command' (stdio) or 'url' (http/sse)."
         return False
 
-    def _http_headers(self) -> Dict[str, str]:
+    @property
+    def protocol_version(self) -> Optional[str]:
+        return self._protocol_version
+
+    @property
+    def is_modern(self) -> bool:
+        return self._protocol_version == MODERN_PROTOCOL_VERSION
+
+    def _mcp_timeout(self) -> float:
+        return self._config_mgr.config.timeouts.mcp if self._config_mgr else default_timeout("mcp")
+
+    def _request_meta(self) -> Dict[str, Any]:
+        return {
+            _META_PREFIX + "protocolVersion": MODERN_PROTOCOL_VERSION,
+            _META_PREFIX + "clientInfo": {"name": "Mesh", "version": __version__},
+            _META_PREFIX + "clientCapabilities": {},
+        }
+
+    # ---- Handshake: 2026-07-28 server/discover, with a legacy fallback ----
+
+    async def _handshake(self, legacy_version: str, timeout: float, discover_timeout: float) -> None:
+        """Works out which protocol era the server speaks, following the
+        2026-07-28 versioning rules: probe with server/discover; a discover
+        result or a modern-only error (-32020..-32022) means a modern server,
+        while any other error or no answer means an older server, which gets
+        the initialize handshake instead."""
+        legacy_choice = legacy_version
+        try:
+            if await self._discover(discover_timeout):
+                return
+        except MCPError as e:
+            if e.code == ERR_UNSUPPORTED_PROTOCOL_VERSION:
+                # A modern server that doesn't speak our revision; use an
+                # older revision it lists, through initialize.
+                older = sorted(v for v in e.supported_versions if v < MODERN_PROTOCOL_VERSION)
+                if not older:
+                    raise MCPError(f"Server supports protocol versions {e.supported_versions}, "
+                                   f"none of which Mesh speaks.", e.code, e.data)
+                legacy_choice = older[-1]
+            elif e.code in _MODERN_ERROR_CODES:
+                raise
+            # Anything else (method not found, invalid params, HTTP 4xx...)
+            # is an older server.
+        except asyncio.TimeoutError:
+            pass
+        self._protocol_version = None
+
+        try:
+            await self._legacy_initialize(legacy_choice, timeout)
+        except MCPError as e:
+            # A modern server that was too slow to answer discover rejects
+            # initialize with -32022; switch to the modern protocol.
+            if e.code == ERR_UNSUPPORTED_PROTOCOL_VERSION and MODERN_PROTOCOL_VERSION in e.supported_versions:
+                if await self._discover(timeout):
+                    return
+            raise
+
+    async def _discover(self, timeout: float) -> bool:
+        """Sends server/discover. Returns True when the server speaks
+        MODERN_PROTOCOL_VERSION (the session is then set up for it)."""
+        self._protocol_version = MODERN_PROTOCOL_VERSION
+        try:
+            result = await self._send_request("server/discover", {}, timeout=timeout)
+        except BaseException:
+            self._protocol_version = None
+            raise
+        supported = result.get("supportedVersions") or []
+        if MODERN_PROTOCOL_VERSION not in supported:
+            self._protocol_version = None
+            raise MCPError("Unsupported protocol version", ERR_UNSUPPORTED_PROTOCOL_VERSION,
+                           {"supported": supported})
+        self.server_capabilities = result.get("capabilities") or {}
+        meta = result.get("_meta") or {}
+        self.server_info = meta.get(_META_PREFIX + "serverInfo") or result.get("serverInfo") or {}
+        self.instructions = result.get("instructions")
+        return True
+
+    async def _legacy_initialize(self, version: str, timeout: float) -> None:
+        init_res = await self._send_request("initialize", {
+            "protocolVersion": version,
+            "capabilities": {},
+            "clientInfo": {"name": "Mesh", "version": __version__}
+        }, timeout=timeout)
+        self.server_capabilities = init_res.get("capabilities") or {}
+        self.server_info = init_res.get("serverInfo") or {}
+        self.instructions = init_res.get("instructions")
+        # Over HTTP this is sent as MCP-Protocol-Version from now on.
+        self._protocol_version = init_res.get("protocolVersion") or version
+        await self._send_notification("notifications/initialized", {})
+
+    async def _list_all(self, method: str, key: str, timeout: float, params: Optional[Dict[str, Any]] = None) -> List[Any]:
+        """Collects every page of a paginated list method."""
+        items: List[Any] = []
+        cursor = None
+        for _ in range(100):
+            page_params = dict(params or {})
+            if cursor:
+                page_params["cursor"] = cursor
+            res = await self._send_request(method, page_params, timeout=timeout)
+            items.extend(res.get(key) or [])
+            cursor = res.get("nextCursor")
+            if not cursor:
+                break
+        return items
+
+    async def _load_server_lists(self, timeout: float) -> None:
+        """After the handshake: fetch tools, and skills when the server
+        declares the skills extension."""
+        self.tools = await self._list_all("tools/list", "tools", timeout)
+
+        self.skills, self.skills_error = [], None
+        ext = (self.server_capabilities.get("extensions") or {}).get(SKILLS_EXTENSION)
+        self.skills_supported = isinstance(ext, dict)
+        if not self.skills_supported:
+            return
+        self.skills_directory_read = bool(ext.get("directoryRead"))
+        try:
+            entries = await self._list_all("skills/list", "skills", timeout)
+        except Exception as e:
+            self.skills_error = f"skills/list failed: {e}"
+            return
+        problems = []
+        for entry in entries:
+            try:
+                self.skills.append(parse_skill_entry(self.name, entry))
+            except ValueError as e:
+                problems.append(str(e))
+        if problems:
+            self.skills_error = f"Ignored {len(problems)} malformed skill(s): " + "; ".join(problems[:3])
+
+    async def read_resource(self, uri: str) -> Dict[str, Any]:
+        return await self._send_request("resources/read", {"uri": uri}, timeout=self._mcp_timeout())
+
+    async def read_skill_file(self, skill: MCPSkill, uri: str):
+        """Reads one file of a skill this server listed, after checking it
+        belongs to the skill's manifest, and verifies size, digest and (for
+        SKILL.md) frontmatter. Returns (str or bytes, mimeType, is_text)."""
+        if skill.server != self.name or skill not in self.skills:
+            raise ValueError(f"Skill '{skill.qualified_name}' was not listed by MCP server '{self.name}'.")
+        if not skill.is_dynamic and skill.manifest_entry(uri) is None:
+            files = ", ".join(skill.relative_files()) or "none"
+            raise ValueError(f"'{uri}' is not part of skill '{skill.qualified_name}'. Its files: {files}")
+        data, mime, is_text = decode_resource_contents(await self.read_resource(uri), uri)
+        verify_skill_file(skill, uri, data)
+        if not is_text and (mime.startswith("text/") or mime in ("application/json", "application/yaml")):
+            is_text = True
+        if is_text:
+            return data.decode("utf-8", errors="replace"), mime, True
+        return data, mime, False
+
+    def _http_headers(self, message: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
         headers = {
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
@@ -217,6 +437,13 @@ class MCPClientSession:
             headers["Mcp-Session-Id"] = self._mcp_session_id
         if self._protocol_version:
             headers["MCP-Protocol-Version"] = self._protocol_version
+        if self.is_modern and message and message.get("method"):
+            method = message["method"]
+            headers["Mcp-Method"] = method
+            name_param = _MCP_NAME_PARAM.get(method)
+            value = (message.get("params") or {}).get(name_param) if name_param else None
+            if isinstance(value, str):
+                headers["Mcp-Name"] = _header_value(value)
         return headers
 
     def _ensure_http_client(self, timeout: float) -> httpx.AsyncClient:
@@ -227,30 +454,19 @@ class MCPClientSession:
     async def _connect_http(self, fallback_on_4xx: bool = False) -> bool:
         """Streamable HTTP: every client message is a POST to the single
         endpoint; the reply is either a JSON body or an SSE stream."""
-        mcp_timeout = self._config_mgr.config.timeouts.mcp if self._config_mgr else default_timeout("mcp")
+        mcp_timeout = self._mcp_timeout()
         self._mcp_session_id = None
         self._protocol_version = None
         _ACTIVE_MCP_SESSIONS.append(self)
 
         try:
-            init_res = await self._send_request("initialize", {
-                "protocolVersion": HTTP_PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": {"name": "Mesh", "version": __version__}
-            }, timeout=mcp_timeout)
-            self._protocol_version = init_res.get("protocolVersion") or HTTP_PROTOCOL_VERSION
-
-            await self._send_notification("notifications/initialized", {})
-
-            tools_res = await self._send_request("tools/list", {}, timeout=mcp_timeout)
-            if "tools" in tools_res:
-                self.tools = tools_res["tools"]
-
+            await self._handshake(HTTP_PROTOCOL_VERSION, mcp_timeout, discover_timeout=mcp_timeout)
+            await self._load_server_lists(mcp_timeout)
             self.is_connected = True
             return True
 
         except _HTTPStatusError as e:
-            if fallback_on_4xx and 400 <= e.status_code < 500:
+            if fallback_on_4xx and 400 <= e.status_code < 500 and e.code not in _MODERN_ERROR_CODES:
                 # Old HTTP+SSE server: the caller retries over SSE.
                 self.transport_type = "sse"
                 if self in _ACTIVE_MCP_SESSIONS:
@@ -272,15 +488,26 @@ class MCPClientSession:
         req_id = message.get("id")
 
         async with client.stream("POST", self.config.url, json=message,
-                                 headers=self._http_headers(), timeout=timeout) as resp:
+                                 headers=self._http_headers(message), timeout=timeout) as resp:
             if resp.status_code >= 400:
                 body = (await resp.aread()).decode("utf-8", errors="replace").strip()
                 if resp.status_code == 404 and self._mcp_session_id:
                     raise _HTTPStatusError(404, "MCP session expired (HTTP 404); reconnect the server.")
+                rpc = self._match_response(body, req_id) if req_id is not None else None
+                if rpc is None:
+                    try:
+                        parsed = json.loads(body)
+                        rpc = parsed if isinstance(parsed, dict) and "error" in parsed else None
+                    except (json.JSONDecodeError, ValueError):
+                        rpc = None
+                err = rpc.get("error") if rpc else None
+                if isinstance(err, dict):
+                    raise _HTTPStatusError(resp.status_code,
+                                           f"HTTP {resp.status_code}: {err.get('message', 'MCP Error')}", err)
                 raise _HTTPStatusError(resp.status_code, f"HTTP {resp.status_code}: {body[:300]}")
 
             session_id = resp.headers.get("mcp-session-id")
-            if session_id and not self._mcp_session_id:
+            if session_id and not self._mcp_session_id and not self.is_modern:
                 self._mcp_session_id = session_id
 
             if req_id is None:
@@ -359,21 +586,12 @@ class MCPClientSession:
         self._reader_task = asyncio.create_task(self._read_loop())
         self._stderr_task = asyncio.create_task(self._read_stderr_loop())
 
-        mcp_timeout = self._config_mgr.config.timeouts.mcp if self._config_mgr else default_timeout("mcp")
+        mcp_timeout = self._mcp_timeout()
 
         try:
-            await self._send_request("initialize", {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": {"name": "Mesh", "version": __version__}
-            }, timeout=mcp_timeout)
-
-            await self._send_notification("notifications/initialized", {})
-
-            tools_res = await self._send_request("tools/list", {}, timeout=mcp_timeout / 2.0)
-            if "tools" in tools_res:
-                self.tools = tools_res["tools"]
-
+            await self._handshake(LEGACY_PROTOCOL_VERSION, mcp_timeout,
+                                  discover_timeout=min(mcp_timeout, STDIO_DISCOVER_TIMEOUT))
+            await self._load_server_lists(mcp_timeout / 2.0)
             self.is_connected = True
             return True
 
@@ -422,19 +640,10 @@ class MCPClientSession:
                 await self.close()
                 return False
 
-            # Initialize MCP handshake over the established SSE post endpoint
-            await self._send_request("initialize", {
-                "protocolVersion": "2024-11-05",
-                "capabilities": {},
-                "clientInfo": {"name": "Mesh", "version": __version__}
-            }, timeout=mcp_timeout)
-
-            await self._send_notification("notifications/initialized", {})
-
-            tools_res = await self._send_request("tools/list", {}, timeout=mcp_timeout / 2.0)
-            if "tools" in tools_res:
-                self.tools = tools_res["tools"]
-
+            # The deprecated HTTP+SSE transport only exists for servers
+            # older than 2026-07-28, so it always uses initialize.
+            await self._legacy_initialize(LEGACY_PROTOCOL_VERSION, mcp_timeout)
+            await self._load_server_lists(mcp_timeout / 2.0)
             self.is_connected = True
             return True
 
@@ -524,13 +733,35 @@ class MCPClientSession:
                 fut = self._pending_requests.pop(req_id)
                 if not fut.done():
                     if "error" in msg and msg["error"] is not None:
-                        fut.set_exception(RuntimeError(msg["error"].get("message", "MCP Error")))
+                        fut.set_exception(MCPError.from_rpc(msg["error"]))
                     else:
                         fut.set_result(msg.get("result", {}))
 
     async def _send_request(self, method: str, params: Dict[str, Any], timeout: float = default_timeout("mcp")) -> Dict[str, Any]:
+        return self._check_result(method, await self._send_request_raw(method, params, timeout))
+
+    @staticmethod
+    def _check_result(method: str, result: Any) -> Dict[str, Any]:
+        """Applies 2026-07-28 result rules: a missing resultType means
+        "complete" (older servers); "input_required" (multi-round-trip
+        requests for sampling/elicitation) isn't supported by Mesh."""
+        if not isinstance(result, dict):
+            return {}
+        result_type = result.get("resultType", "complete")
+        if result_type == "complete":
+            return result
+        if result_type == "input_required":
+            raise MCPError(f"MCP server asked for client input to complete '{method}' "
+                           f"(sampling/elicitation), which Mesh does not support.")
+        raise MCPError(f"MCP server returned an invalid resultType {result_type!r} for '{method}'.")
+
+    async def _send_request_raw(self, method: str, params: Dict[str, Any], timeout: float) -> Any:
         self._request_id += 1
         req_id = self._request_id
+
+        if self.is_modern:
+            params = dict(params)
+            params["_meta"] = {**(params.get("_meta") or {}), **self._request_meta()}
 
         req = {
             "jsonrpc": "2.0",
@@ -544,8 +775,7 @@ class MCPClientSession:
                 raise RuntimeError(f"Cannot send request: no URL configured for server '{self.name}'.")
             resp = await asyncio.wait_for(self._http_exchange(req, timeout), timeout=timeout)
             if resp.get("error") is not None:
-                err = resp["error"]
-                raise RuntimeError(err.get("message", "MCP Error") if isinstance(err, dict) else str(err))
+                raise MCPError.from_rpc(resp["error"])
             return resp.get("result", {})
 
         fut = asyncio.get_running_loop().create_future()
@@ -591,7 +821,7 @@ class MCPClientSession:
                             if req_id in self._pending_requests:
                                 self._pending_requests.pop(req_id)
                                 if "error" in resp_json and resp_json["error"] is not None:
-                                    raise RuntimeError(resp_json["error"].get("message", "MCP Error"))
+                                    raise MCPError.from_rpc(resp_json["error"])
                                 return resp_json.get("result", {})
                     except json.JSONDecodeError:
                         pass
@@ -660,7 +890,7 @@ class MCPClientSession:
                         fut = self._pending_requests.pop(req_id)
                         if not fut.done():
                             if "error" in msg and msg["error"] is not None:
-                                fut.set_exception(RuntimeError(msg["error"].get("message", "MCP Error")))
+                                fut.set_exception(MCPError.from_rpc(msg["error"]))
                             else:
                                 fut.set_result(msg.get("result", {}))
                 except json.JSONDecodeError:
@@ -776,6 +1006,54 @@ class MCPManager:
         self.global_enabled: bool = True
         # Server entries in mcps.json that failed validation, name -> reason.
         self.config_errors: Dict[str, str] = {}
+        # Skills extension: ids ('server:skill-path') the user switched off
+        # with /skills disable, and the tool that loads skills on demand.
+        self.disabled_skills: set = set()
+        self.skill_tool = MCPSkillTool(self)
+
+    # ---- Skills offered by servers (io.modelcontextprotocol/skills) ----
+
+    def all_skills(self) -> List[MCPSkill]:
+        return [s for session in self.sessions.values() if session.is_connected for s in session.skills]
+
+    def active_skills(self) -> List[MCPSkill]:
+        """Skills of connected, enabled servers that the user hasn't disabled."""
+        return [s for s in self.all_skills()
+                if self.global_enabled and self.enabled_servers.get(s.server, True)
+                and s.qualified_name not in self.disabled_skills]
+
+    def find_skill(self, skill_id: str) -> Optional[MCPSkill]:
+        """Looks up an active skill by its id ('server:skill-path'). A bare
+        skill name is accepted only when exactly one server offers it, so
+        same-named skills never silently stand in for each other."""
+        active = self.active_skills()
+        match = next((s for s in active if s.qualified_name == skill_id), None)
+        if match:
+            return match
+        by_name = [s for s in active if s.name == skill_id or s.skill_path == skill_id]
+        return by_name[0] if len(by_name) == 1 else None
+
+    def set_skill_state(self, skill_id: str, enabled: bool, tool_registry: ToolRegistry) -> bool:
+        skill = next((s for s in self.all_skills() if s.qualified_name == skill_id), None)
+        if skill is None:
+            return False
+        if enabled:
+            self.disabled_skills.discard(skill.qualified_name)
+        else:
+            self.disabled_skills.add(skill.qualified_name)
+        self.sync_skill_tool(tool_registry)
+        return True
+
+    def sync_skill_tool(self, tool_registry: ToolRegistry) -> None:
+        """Registers load_mcp_skill while at least one MCP skill is active."""
+        if self.active_skills():
+            tool_registry.register(self.skill_tool)
+        else:
+            tool_registry.unregister(self.skill_tool.name)
+
+    def skills_prompt(self) -> str:
+        """System-prompt catalog of active MCP skills (names/descriptions)."""
+        return catalog_prompt(self.active_skills())
 
     def load_config(self) -> MCPConfig:
         """Parses mcps.json. Each server entry is validated on its own, so a
@@ -832,6 +1110,8 @@ class MCPManager:
                     if self.global_enabled and self.enabled_servers[name]:
                         tool_registry.register(adapter)
 
+        self.sync_skill_tool(tool_registry)
+
     def set_global_state(self, enabled: bool, tool_registry: ToolRegistry) -> None:
         """Globally enables or disables all MCP tools in the ToolRegistry."""
         self.global_enabled = enabled
@@ -842,6 +1122,7 @@ class MCPManager:
                     tool_registry.register(adapter)
                 else:
                     tool_registry.unregister(adapter.name)
+        self.sync_skill_tool(tool_registry)
 
     def set_server_state(self, server_name: str, enabled: bool, tool_registry: ToolRegistry) -> bool:
         """Enables or disables a specific MCP server's tools in the ToolRegistry."""
@@ -858,6 +1139,7 @@ class MCPManager:
             else:
                 tool_registry.unregister(adapter.name)
 
+        self.sync_skill_tool(tool_registry)
         return True
 
     def get_server_info(self) -> Dict[str, Any]:
@@ -875,7 +1157,14 @@ class MCPManager:
                 "url": session.config.url,
                 "command": session.config.command,
                 "args": session.config.args,
-                "tools": session.tools
+                "tools": session.tools,
+                "protocol_version": session.protocol_version,
+                "skills": [
+                    {"id": s.qualified_name, "name": s.name, "description": s.description,
+                     "enabled": s.qualified_name not in self.disabled_skills}
+                    for s in session.skills
+                ],
+                "skills_error": session.skills_error,
             }
         return info
 

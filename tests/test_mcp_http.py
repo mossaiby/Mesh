@@ -82,6 +82,8 @@ class FakeHTTPServer:
 
 @pytest.mark.asyncio
 async def test_streamable_http_session(mock_engine):
+    """A pre-2026 server: server/discover is rejected (no session), so the
+    client falls back to the initialize handshake with a session id."""
     server = FakeHTTPServer()
     session = MCPClientSession("remote", MCPServerConfig(type="http", url=URL, headers={"Authorization": "Bearer t"}),
                                config_mgr=mock_engine.config_mgr)
@@ -91,12 +93,14 @@ async def test_streamable_http_session(mock_engine):
     assert session.transport_type == "http"
     assert [t["name"] for t in session.tools] == ["echo"]
 
-    init_req = server.requests[0]
+    assert json.loads(server.requests[0].content)["method"] == "server/discover"
+    init_req = server.requests[1]
     assert json.loads(init_req.content)["params"]["protocolVersion"] == "2025-06-18"
     assert "text/event-stream" in init_req.headers["accept"]
     assert init_req.headers["authorization"] == "Bearer t"
+    assert session.protocol_version == "2025-06-18"
     # After initialize, every request carries the session id and the negotiated version.
-    for req in server.requests[1:]:
+    for req in server.requests[2:]:
         assert req.headers["mcp-session-id"] == "sess-123"
         assert req.headers["mcp-protocol-version"] == "2025-06-18"
 

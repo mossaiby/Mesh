@@ -1,6 +1,6 @@
 import asyncio
 import sys
-from typing import List, Any
+from typing import Any, Dict, List
 from rich.markup import escape
 from rich.markdown import Markdown
 from compaction import compact_messages, estimate_tokens
@@ -624,6 +624,9 @@ async def cmd_context(engine: Any, args: List[str]):
             if details["error"]:
                 console.print(f"  [error]Error: {details['error']}[/error]")
 
+            if details.get("skills"):
+                console.print(f"  [accent]Skills:[/accent] {', '.join(escape(sk['id']) for sk in details['skills'])}")
+
             tools = details.get("tools", [])
             if not details["enabled"]:
                 console.print(f"  [dim](Server disabled {EM_DASH} tools are inactive and hidden from the model)[/dim]\n")
@@ -694,6 +697,13 @@ async def cmd_skills(engine: Any, args: List[str]):
         for name, skill in skills.items():
             state_str = "[success]ENABLED[/success]" if skill.enabled else "[error]DISABLED[/error]"
             console.print(f"  {BULLET} [label]{name}[/label] ({state_str}): {skill.description}")
+        mcp_skills = engine.mcp_manager.all_skills()
+        if mcp_skills:
+            active = {s.qualified_name for s in engine.mcp_manager.active_skills()}
+            console.print(f"\n[success]Skills from MCP Servers ({len(mcp_skills)}, loaded on demand):[/success]\n")
+            for s in mcp_skills:
+                state_str = "[success]ENABLED[/success]" if s.qualified_name in active else "[error]DISABLED[/error]"
+                console.print(f"  {BULLET} [label]{escape(s.qualified_name)}[/label] ({state_str}): {escape(s.description)}")
         console.print("\nUsage: [warning]/skills enable <name>[/warning] | [warning]/skills disable <name>[/warning]\n")
         return
 
@@ -701,9 +711,14 @@ async def cmd_skills(engine: Any, args: List[str]):
         action = args[0].lower()
         target = args[1]
         enable_flag = (action == "enable")
-        success = engine.skill_registry.set_skill_state(target, enable_flag)
+        if target not in skills and ":" in target:
+            # A skill from an MCP server ('server:skill'); not saved to skills.json.
+            success = engine.mcp_manager.set_skill_state(target, enable_flag, engine.tool_registry)
+        else:
+            success = engine.skill_registry.set_skill_state(target, enable_flag)
+            if success:
+                engine.skill_registry.save_to_file()
         if success:
-            engine.skill_registry.save_to_file()
             engine.update_system_message()
             state_str = "ENABLED" if enable_flag else "DISABLED"
             console.print(f"[success]Skill '{target}' {state_str}.[/success]")
@@ -741,6 +756,18 @@ async def cmd_dirs(engine: Any, args: List[str]):
         console.print("[error]Usage: /dirs add <path> | /dirs remove <path> | /dirs clear[/error]")
 
 
+def _print_mcp_skills(details: Dict[str, Any]) -> None:
+    """Lists the skills a server offers through the MCP skills extension."""
+    skills = details.get("skills") or []
+    if skills:
+        console.print("  [accent]Skills:[/accent]")
+        for sk in skills:
+            state = "" if sk["enabled"] else " [error](disabled)[/error]"
+            console.print(f"    {BULLET} [text]{escape(sk['id'])}[/text]{state}: {escape(sk['description'])}")
+    if details.get("skills_error"):
+        console.print(f"  [warning]Skills: {escape(details['skills_error'])}[/warning]")
+
+
 async def cmd_mcps(engine: Any, args: List[str]):
     info = engine.mcp_manager.get_server_info()
     if not info:
@@ -751,10 +778,12 @@ async def cmd_mcps(engine: Any, args: List[str]):
         action = args[0].lower()
         if action == "on":
             engine.mcp_manager.set_global_state(True, engine.tool_registry)
+            engine.update_system_message()
             console.print("[success]All MCP tools globally ENABLED.[/success]")
             return
         elif action == "off":
             engine.mcp_manager.set_global_state(False, engine.tool_registry)
+            engine.update_system_message()
             console.print("[warning]All MCP tools globally DISABLED.[/warning]")
             return
         elif action in ["enable", "disable"] and len(args) > 1:
@@ -762,8 +791,9 @@ async def cmd_mcps(engine: Any, args: List[str]):
             enable_flag = (action == "enable")
             success = engine.mcp_manager.set_server_state(target, enable_flag, engine.tool_registry)
             if success:
+                engine.update_system_message()
                 state_str = "enabled" if enable_flag else "disabled"
-                console.print(f"[success]MCP Server '{target}' tools {state_str}.[/success]")
+                console.print(f"[success]MCP Server '{target}' tools and skills {state_str}.[/success]")
             else:
                 console.print(f"[error]MCP Server '{target}' not found.[/error]")
             return
@@ -784,10 +814,13 @@ async def cmd_mcps(engine: Any, args: List[str]):
         else:
             target_str = "N/A"
 
-        console.print(f"{BULLET} [label]{name}[/label] ({status}) ({enabled_str}) {EM_DASH} [dim]{escape(target_str)}[/dim]")
+        proto = f" [dim](protocol {details['protocol_version']})[/dim]" if details.get("protocol_version") else ""
+        console.print(f"{BULLET} [label]{name}[/label] ({status}) ({enabled_str}){proto} {EM_DASH} [dim]{escape(target_str)}[/dim]")
 
         if details["error"]:
             console.print(f"  [error]Error: {details['error']}[/error]")
+
+        _print_mcp_skills(details)
 
         tools = details.get("tools", [])
         if not details["enabled"]:

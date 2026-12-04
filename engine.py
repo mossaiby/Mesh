@@ -142,6 +142,10 @@ class MeshEngine:
         if skill_instructions:
             full_sys += f"\n\nActive Skills Instructions:\n{skill_instructions}"
 
+        mcp_skills_section = self.mcp_manager.skills_prompt() if hasattr(self, "mcp_manager") else ""
+        if mcp_skills_section:
+            full_sys += f"\n\n{mcp_skills_section}"
+
         goal_section = self.goal_tool.as_system_prompt_section() if hasattr(self, "goal_tool") else ""
         if goal_section:
             full_sys += f"\n\n{goal_section}"
@@ -306,6 +310,7 @@ class MeshEngine:
 
             console.print("[dim]Initializing MCP servers...[/dim]")
             await self.mcp_manager.initialize_all(self.tool_registry)
+            self.update_system_message()  # adds the catalog of MCP server skills
 
             # Start non-blocking background symbol indexing
             symbol_search.symbol_indexer.start_background_indexing(
