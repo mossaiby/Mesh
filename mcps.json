@@ -3,7 +3,14 @@
     "connect4": {
       "command": "python",
       "args": [
-        "C:\\Users\\Farshid Mossaiby\\source\\repos\\Connect4.Python\\connect4_mcp.py"
+        "D:\\Research\\Connect4.Python\\connect4_mcp.py"
+      ]
+    },
+    "etabs": {
+      "command": "D:\\Research\\ETABS-MCPServer\\.venv\\Scripts\\etabs-mcp.exe",
+      "args": [
+        "--config", "D:\\Research\\ETABS-MCPServer\\etabs_mcp.toml",
+        "--profile", "standard"
       ]
     }
   }

@@ -79,6 +79,58 @@
     {
       "type": "tool_failure",
       "details": "Tool 'hash_edit' failed with args {\"path\":\"tools/analyze_diagnostics.py\",\"start_line\":225,\"start_hash\":\"7c50\",\"end_line\":231,\"end_hash\":\"0e4d\",\"new_str\":\"                if (rec.get(\\\"outcomes\\\") or {}).get(SC) == 0:\\n                    category = classify_failure(rec)\\n                    out[\\\"failures\\\"].append({\\n                        \\\"model\\\": display_model, \\\"run_id\\\": rec.get(\\\"run_id\\\", \\\"legacy\\\"), \\\"axis\\\": axis, \\\"case\\\": rec.get(\\\"case_index\\\"),\\n                        \\\"category\\\": category,\\n                        \\\"stage\\\": FAILURE_STAGES.get(category, \\\"unattributed\\\"),\\n                        **profile,\\n                    })\"}: {\"error\": \"Hash verification failed! File content has changed or line numbers were off:\\nstart_line 225 hash mismatch: expected '7c50', found '2df1' (content: 'out[\\\"blueprints\\\"].append({')\\nRe-read the file using read_file with show_hashes=True.\", \"_guard\": {\"risk\": \"unknown\", \"verdict\": \"allow\", "
+    },
+    {
+      "type": "tool_failure",
+      "details": "Tool 'start_game' failed with args {}: {\"error\": \"Error executing tool 'start_game': Connection lost\", \"_guard\": {\"risk\": \"unknown\", \"verdict\": \"allow\", \"reason\": \"Safety Guard (LLM layer) is disabled; no static rule matched.\"}}"
+    },
+    {
+      "type": "tool_failure",
+      "details": "Tool 'start_game' failed with args {}: {\"error\": \"Error executing tool 'start_game': Connection lost\", \"_guard\": {\"risk\": \"unknown\", \"verdict\": \"allow\", \"reason\": \"Safety Guard (LLM layer) is disabled; no static rule matched.\"}}"
+    },
+    {
+      "type": "tool_failure",
+      "details": "Tool 'start_game' failed with args {}: {\"error\": \"Error executing tool 'start_game': Connection lost\", \"_guard\": {\"risk\": \"unknown\", \"verdict\": \"allow\", \"reason\": \"Safety Guard (LLM layer) is disabled; no static rule matched.\"}}"
+    },
+    {
+      "type": "tool_failure",
+      "details": "Tool 'calculator' failed with args {\"expression\":\"len(open('story.txt').read().split())\"}: {\"error\": \"Expression contains a disallowed construct: Call\"}"
+    },
+    {
+      "type": "tool_failure",
+      "details": "Tool 'start_game' failed with args {}: {\"error\": \"Error executing tool 'start_game': Connection lost\", \"_guard\": {\"risk\": \"unknown\", \"verdict\": \"allow\", \"reason\": \"Safety Guard (LLM layer) is disabled; no static rule matched.\"}}"
+    },
+    {
+      "type": "tool_failure",
+      "details": "Tool 'start_game' failed with args {}: {\"error\": \"Error executing tool 'start_game': Connection lost\", \"_guard\": {\"risk\": \"unknown\", \"verdict\": \"allow\", \"reason\": \"Safety Guard (LLM layer) is disabled; no static rule matched.\"}}"
+    },
+    {
+      "type": "tool_failure",
+      "details": "Tool 'etabs_connect' failed with args {}: {\"error\": \"Error executing tool 'etabs_connect': \", \"_guard\": {\"risk\": \"unknown\", \"verdict\": \"allow\", \"reason\": \"Safety Guard (LLM layer) is disabled; no static rule matched.\"}}"
+    },
+    {
+      "type": "tool_failure",
+      "details": "Tool 'etabs_status' failed with args {\"action\":\"status\"}: {\"error\": \"Error executing tool 'etabs_status': Connection lost\", \"_guard\": {\"risk\": \"unknown\", \"verdict\": \"allow\", \"reason\": \"Safety Guard (LLM layer) is disabled; no static rule matched.\"}}"
+    },
+    {
+      "type": "tool_failure",
+      "details": "Tool 'etabs_connect' failed with args {\"etabs_exe_path\":\"C:\\\\Program Files\\\\Computers and Structures\\\\ETABS 23\\\\ETABS.exe\",\"mode\":\"attach_or_launch\",\"visible\":false}: {\"error\": \"Error executing tool 'etabs_connect': Connection lost\", \"_guard\": {\"risk\": \"unknown\", \"verdict\": \"allow\", \"reason\": \"Safety Guard (LLM layer) is disabled; no static rule matched.\"}}"
+    },
+    {
+      "type": "tool_failure",
+      "details": "Tool 'grep' failed with args {\"pattern\":\"Connection lost|ConnectionLost|class.*Connection\",\"path\":\"D:\\\\Research\\\\ETABS-MCP\",\"file_pattern\":\"*.py\"}: {\"error\": \"Error executing tool 'grep': path is on mount 'D:', start on mount 'C:'\"}"
+    },
+    {
+      "type": "tool_failure",
+      "details": "Tool 'etabs_describe_oapi' failed with args {\"target\":\"cSapModel.PropFrameObj.SetSectionProperties\"}: {\"ok\": false, \"error\": \"EtabsValidationError\", \"message\": \"OAPI item 'cSapModel.PropFrameObj.SetSectionProperties' not found. Try etabs_search_oapi(query='cSapModel.PropFrameObj.SetSectionProperties') to locate exact names.\", \"hint\": \"Verify argument types, enum member names (see etabs://enums/{name"
+    },
+    {
+      "type": "tool_failure",
+      "details": "Tool 'etabs_definitions' failed with args {\"action\":\"set_diaphragm\",\"name\":\"D1\",\"flag\":false}: {\"ok\": false, \"error\": \"EtabsApiError\", \"message\": \"cSapModel.Diaphragm.SetDiaphragm failed with return code 1: eReturnCode.UnspecifiedError\", \"hint\": \"Verify referenced names/properties exist and check whether the model is locked.\", \"details\": {\"method\": \"SetDiaphragm\", \"return_code\": 1}, \"_guard\":"
+    },
+    {
+      "type": "tool_failure",
+      "details": "Tool 'etabs_call_oapi' failed with args {\"object_path\":\"cSapModel.Diaphragm\",\"method_name\":\"SetDiaphragm\",\"args\":{\"Name\":\"D1\",\"SemiRigid\":false}}: {\"ok\": false, \"error\": \"EtabsApiError\", \"message\": \"cSapModel.Diaphragm.SetDiaphragm failed with return code 1: eReturnCode.UnspecifiedError\", \"hint\": \"Verify referenced names/properties exist and check whether the model is locked.\", \"details\": {\"method\": \"SetDiaphragm\", \"return_code\": 1}, \"_guard\":"
     }
   ],
   "lessons": []
