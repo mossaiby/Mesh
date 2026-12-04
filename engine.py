@@ -281,7 +281,7 @@ class MeshEngine:
         console.print(
             f"[brand]{LIGHTNING} Mesh: A Modern, Modular and Hackable AI Harness[/brand] "
             f"([dim]v{__import__('version').__version__}[/dim])\n"
-            f"Developed by [accent]Farshid Mossaiby[/accent] https://github.com/mossaiby/Mesh\n"
+            f"Developed by [accent]Farshid Mossaiby[/accent], GitHub: https://github.com/mossaiby/Mesh\n"
         )
 
         session_start_result = await hooks.hook_manager.run_event("session_start", {})

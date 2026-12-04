@@ -131,6 +131,18 @@
     {
       "type": "tool_failure",
       "details": "Tool 'etabs_call_oapi' failed with args {\"object_path\":\"cSapModel.Diaphragm\",\"method_name\":\"SetDiaphragm\",\"args\":{\"Name\":\"D1\",\"SemiRigid\":false}}: {\"ok\": false, \"error\": \"EtabsApiError\", \"message\": \"cSapModel.Diaphragm.SetDiaphragm failed with return code 1: eReturnCode.UnspecifiedError\", \"hint\": \"Verify referenced names/properties exist and check whether the model is locked.\", \"details\": {\"method\": \"SetDiaphragm\", \"return_code\": 1}, \"_guard\":"
+    },
+    {
+      "type": "tool_failure",
+      "details": "Tool 'start_game' failed with args {}: {\"error\": \"Error executing tool 'start_game': \", \"_guard\": {\"risk\": \"unknown\", \"verdict\": \"allow\", \"reason\": \"Safety Guard (LLM layer) is disabled; no static rule matched.\"}}"
+    },
+    {
+      "type": "tool_failure",
+      "details": "Tool 'start_game' failed with args {}: {\"error\": \"Error executing tool 'start_game': Connection lost\", \"_guard\": {\"risk\": \"unknown\", \"verdict\": \"allow\", \"reason\": \"Safety Guard (LLM layer) is disabled; no static rule matched.\"}}"
+    },
+    {
+      "type": "tool_failure",
+      "details": "Tool 'get_game_state' failed with args {}: {\"error\": \"Error executing tool 'get_game_state': Connection lost\", \"_guard\": {\"risk\": \"unknown\", \"verdict\": \"allow\", \"reason\": \"Safety Guard (LLM layer) is disabled; no static rule matched.\"}}"
     }
   ],
   "lessons": []
