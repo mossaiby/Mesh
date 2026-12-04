@@ -262,6 +262,25 @@ Servers that declare the [skills extension](https://modelcontextprotocol.io/exte
 - **Verified and marked untrusted.** Only files listed in the server's manifest can be read, paths can't leave the skill directory, and each file's size and SHA-256 digest (and `SKILL.md`'s frontmatter) must match what the server listed. Loaded content is tagged with its server and presented to the model as untrusted guidance; `allowed-tools` in a skill is ignored. Tools a skill tells the model to use still go through Mesh's usual safety guard.
 - **Toggling.** `/skills disable <server:skill>` hides one skill for the session; `/mcps disable <server>` hides a server's tools and skills together.
 
+### Your own skills for a server
+
+Skills you write for one server's tools go in that server's entry, under the Mesh-specific `skills` key (other MCP clients ignore it). Entries have the same fields as `skills.json`:
+
+```json
+"etabs": {
+  "command": "etabs-mcp",
+  "skills": {
+    "etabs-core-modeling": {
+      "enabled": true,
+      "description": "Session startup, units, stories, grids and geometry.",
+      "system_instruction": "# ETABS Core Session & Structural Modeling\n..."
+    }
+  }
+}
+```
+
+Unlike `skills.json` skills, their instructions join the system prompt (under "MCP Server Skill Instructions") only while the server is connected and enabled, so they disappear along with the tools they describe. They are listed with ids `server:skill` in `/skills` and `/mcps`, and `/skills enable|disable <server:skill>` toggles one for the session without rewriting `mcps.json`; set `enabled` in the file to change the default.
+
 ---
 
 ## ⚙️ Configuration File (`config.json`)

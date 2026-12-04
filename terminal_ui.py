@@ -716,7 +716,9 @@ class MeshCompleter(Completer if PROMPT_TOOLKIT_AVAILABLE else object):
                 word1 = typed_words[1].lower() if len(typed_words) > 1 else ""
                 if word1 in ("enable", "disable"):
                     skills = list(self.mesh.skill_registry.list_skills().keys())
-                    skills += [s.qualified_name for s in self.mesh.mcp_manager.all_skills()]
+                    skills += [s["id"] for s in self.mesh.mcp_manager.configured_skills()]
+                    skills += [s.qualified_name for s in self.mesh.mcp_manager.all_skills()
+                               if s.qualified_name not in skills]
                     for s in skills:
                         if s.lower().startswith(current_word.lower()):
                             yield Completion(s, start_position=-len(current_word))

@@ -1,5 +1,37 @@
 {
   "$defs": {
+    "MCPConfiguredSkill": {
+      "description": "A skill written by the user for one MCP server (mcps.json\n`mcpServers.<name>.skills.<skill>`). Same fields as a skills.json entry.",
+      "properties": {
+        "enabled": {
+          "default": true,
+          "description": "Whether the skill starts enabled; /skills toggles it for the session.",
+          "title": "Enabled",
+          "type": "boolean"
+        },
+        "description": {
+          "default": "No description",
+          "description": "One-line summary shown in /skills and /mcps.",
+          "title": "Description",
+          "type": "string"
+        },
+        "system_instruction": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Instructions added to the system prompt while this server is connected and enabled.",
+          "title": "System Instruction"
+        }
+      },
+      "title": "MCPConfiguredSkill",
+      "type": "object"
+    },
     "MCPServerConfig": {
       "allOf": [
         {
@@ -53,7 +85,7 @@
           ]
         }
       ],
-      "description": "One entry of mcps.json's `mcpServers`, in the de facto format shared\nby Claude Code, Claude Desktop, Cursor, VS Code (.mcp.json) and others.\nUnknown keys other clients use are ignored rather than rejected.",
+      "description": "One entry of mcps.json's `mcpServers`, in the de facto format shared\nby Claude Code, Claude Desktop, Cursor, VS Code (.mcp.json) and others.\nUnknown keys other clients use are ignored rather than rejected; Mesh's\nown `skills` key is likewise ignored by other clients.",
       "properties": {
         "type": {
           "anyOf": [
@@ -139,6 +171,14 @@
           "default": null,
           "description": "http/sse: extra HTTP headers, e.g. Authorization.",
           "title": "Headers"
+        },
+        "skills": {
+          "additionalProperties": {
+            "$ref": "#/$defs/MCPConfiguredSkill"
+          },
+          "description": "Mesh extension: skills for this server's tools, keyed by name. Each one's instructions join the system prompt only while the server is connected and enabled. Other MCP clients ignore this key.",
+          "title": "Skills",
+          "type": "object"
         }
       },
       "title": "MCPServerConfig",

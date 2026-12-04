@@ -92,10 +92,22 @@ class MCPError(RuntimeError):
         return [v for v in supported if isinstance(v, str)] if isinstance(supported, list) else []
 
 
+class MCPConfiguredSkill(BaseModel):
+    """A skill written by the user for one MCP server (mcps.json
+    `mcpServers.<name>.skills.<skill>`). Same fields as a skills.json entry."""
+    enabled: bool = Field(default=True, description="Whether the skill starts enabled; /skills toggles it for the session.")
+    description: str = Field(default="No description", description="One-line summary shown in /skills and /mcps.")
+    system_instruction: Optional[str] = Field(
+        default=None,
+        description="Instructions added to the system prompt while this server is connected and enabled."
+    )
+
+
 class MCPServerConfig(BaseModel):
     """One entry of mcps.json's `mcpServers`, in the de facto format shared
     by Claude Code, Claude Desktop, Cursor, VS Code (.mcp.json) and others.
-    Unknown keys other clients use are ignored rather than rejected."""
+    Unknown keys other clients use are ignored rather than rejected; Mesh's
+    own `skills` key is likewise ignored by other clients."""
     model_config = ConfigDict(json_schema_extra={
         "anyOf": [{"required": ["command"]}, {"required": ["url"]}],
         "allOf": [
@@ -121,6 +133,11 @@ class MCPServerConfig(BaseModel):
     env: Optional[Dict[str, str]] = Field(default=None, description="stdio: extra environment variables for the server process.")
     url: Optional[str] = Field(default=None, description="http/sse: server endpoint URL.")
     headers: Optional[Dict[str, str]] = Field(default=None, description="http/sse: extra HTTP headers, e.g. Authorization.")
+    skills: Dict[str, MCPConfiguredSkill] = Field(
+        default_factory=dict,
+        description="Mesh extension: skills for this server's tools, keyed by name. Each one's instructions join the "
+                    "system prompt only while the server is connected and enabled. Other MCP clients ignore this key."
+    )
 
     @property
     def transport(self) -> str:
@@ -1010,6 +1027,32 @@ class MCPManager:
         # with /skills disable, and the tool that loads skills on demand.
         self.disabled_skills: set = set()
         self.skill_tool = MCPSkillTool(self)
+        # Skills written in mcps.json ('skills' key of a server entry):
+        # id ('server:name') -> enabled, overriding the file for this session.
+        self.configured_skill_state: Dict[str, bool] = {}
+
+    # ---- Skills written for a server in mcps.json ----
+
+    def configured_skills(self) -> List[Dict[str, Any]]:
+        """Every skill configured in mcps.json, as {id, server, name,
+        description, system_instruction, enabled}."""
+        result = []
+        for server, session in self.sessions.items():
+            for name, cfg in session.config.skills.items():
+                skill_id = f"{server}:{name}"
+                result.append({
+                    "id": skill_id, "server": server, "name": name,
+                    "description": cfg.description,
+                    "system_instruction": cfg.system_instruction,
+                    "enabled": self.configured_skill_state.get(skill_id, cfg.enabled),
+                })
+        return result
+
+    def active_configured_skills(self) -> List[Dict[str, Any]]:
+        """Configured skills whose server is connected and enabled."""
+        return [s for s in self.configured_skills()
+                if s["enabled"] and self.global_enabled and self.enabled_servers.get(s["server"], True)
+                and self.sessions[s["server"]].is_connected]
 
     # ---- Skills offered by servers (io.modelcontextprotocol/skills) ----
 
@@ -1034,15 +1077,21 @@ class MCPManager:
         return by_name[0] if len(by_name) == 1 else None
 
     def set_skill_state(self, skill_id: str, enabled: bool, tool_registry: ToolRegistry) -> bool:
-        skill = next((s for s in self.all_skills() if s.qualified_name == skill_id), None)
-        if skill is None:
-            return False
-        if enabled:
-            self.disabled_skills.discard(skill.qualified_name)
-        else:
-            self.disabled_skills.add(skill.qualified_name)
-        self.sync_skill_tool(tool_registry)
-        return True
+        """Toggles an MCP skill for this session: one a server offers, one
+        configured in mcps.json, or both when they share the id."""
+        found = False
+        if any(s["id"] == skill_id for s in self.configured_skills()):
+            self.configured_skill_state[skill_id] = enabled
+            found = True
+        if any(s.qualified_name == skill_id for s in self.all_skills()):
+            if enabled:
+                self.disabled_skills.discard(skill_id)
+            else:
+                self.disabled_skills.add(skill_id)
+            found = True
+        if found:
+            self.sync_skill_tool(tool_registry)
+        return found
 
     def sync_skill_tool(self, tool_registry: ToolRegistry) -> None:
         """Registers load_mcp_skill while at least one MCP skill is active."""
@@ -1052,8 +1101,20 @@ class MCPManager:
             tool_registry.unregister(self.skill_tool.name)
 
     def skills_prompt(self) -> str:
-        """System-prompt catalog of active MCP skills (names/descriptions)."""
-        return catalog_prompt(self.active_skills())
+        """System-prompt sections for MCP skills: the full instructions of
+        skills configured in mcps.json, then the catalog (names and
+        descriptions) of skills servers offer."""
+        sections = []
+        configured = [s for s in self.active_configured_skills() if s["system_instruction"]]
+        if configured:
+            sections.append("## MCP Server Skill Instructions\n"
+                            "These apply when you use the tools of the named MCP server.\n\n"
+                            + "\n\n".join(f"<!-- skill {s['id']} -->\n{s['system_instruction'].strip()}"
+                                          for s in configured))
+        catalog = catalog_prompt(self.active_skills())
+        if catalog:
+            sections.append(catalog)
+        return "\n\n".join(sections)
 
     def load_config(self) -> MCPConfig:
         """Parses mcps.json. Each server entry is validated on its own, so a
@@ -1160,8 +1221,12 @@ class MCPManager:
                 "tools": session.tools,
                 "protocol_version": session.protocol_version,
                 "skills": [
+                    {"id": s["id"], "name": s["name"], "description": s["description"],
+                     "enabled": s["enabled"], "source": "mcps.json"}
+                    for s in self.configured_skills() if s["server"] == name
+                ] + [
                     {"id": s.qualified_name, "name": s.name, "description": s.description,
-                     "enabled": s.qualified_name not in self.disabled_skills}
+                     "enabled": s.qualified_name not in self.disabled_skills, "source": "server"}
                     for s in session.skills
                 ],
                 "skills_error": session.skills_error,

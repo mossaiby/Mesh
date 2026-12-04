@@ -360,3 +360,39 @@ def test_frontmatter_fallback_without_yaml(monkeypatch):
         other = parse_skill_entry("srv", dict(SKILL_ENTRY, resources="dynamic",
                                               frontmatter={"name": "pdf-processing", "description": "else"}))
         mcp_skills.verify_skill_file(other, other.uri, SKILL_MD.encode("utf-8"))
+
+
+def test_skills_configured_in_mcps_json(tmp_path):
+    path = tmp_path / "mcps.json"
+    path.write_text(json.dumps({"mcpServers": {
+        "etabs": {"command": "etabs-mcp", "skills": {
+            "core": {"description": "Core modeling", "system_instruction": "# Core\nCall etabs_connect first."},
+            "steel": {"enabled": False, "description": "Steel", "system_instruction": "# Steel"},
+        }},
+        "other": {"command": "other-mcp"},
+    }}), encoding="utf-8")
+    manager = MCPManager(filepath=str(path))
+    config = manager.load_config()
+    assert manager.config_errors == {}
+    for name, cfg in config.mcpServers.items():
+        manager.sessions[name] = MCPClientSession(name, cfg)
+        manager.enabled_servers[name] = True
+    registry = ToolRegistry()
+
+    assert [s["id"] for s in manager.configured_skills()] == ["etabs:core", "etabs:steel"]
+    assert manager.skills_prompt() == ""  # server not connected
+
+    manager.sessions["etabs"].is_connected = True
+    prompt = manager.skills_prompt()
+    assert "Call etabs_connect first." in prompt and "# Steel" not in prompt
+    assert "load_mcp_skill" not in registry._tools  # instructions are inlined, no loader needed
+
+    assert manager.set_skill_state("etabs:steel", True, registry)
+    assert "# Steel" in manager.skills_prompt()
+    assert not manager.set_skill_state("etabs:missing", True, registry)
+
+    manager.set_server_state("etabs", False, registry)
+    assert manager.skills_prompt() == ""
+    info = manager.get_server_info()["etabs"]["skills"]
+    assert [(s["id"], s["source"], s["enabled"]) for s in info] == [
+        ("etabs:core", "mcps.json", True), ("etabs:steel", "mcps.json", True)]

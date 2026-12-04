@@ -697,6 +697,18 @@ async def cmd_skills(engine: Any, args: List[str]):
         for name, skill in skills.items():
             state_str = "[success]ENABLED[/success]" if skill.enabled else "[error]DISABLED[/error]"
             console.print(f"  {BULLET} [label]{name}[/label] ({state_str}): {skill.description}")
+        configured = engine.mcp_manager.configured_skills()
+        if configured:
+            active_ids = {s["id"] for s in engine.mcp_manager.active_configured_skills()}
+            console.print(f"\n[success]Skills for MCP Servers, from mcps.json ({len(configured)}, active while the server is connected and enabled):[/success]\n")
+            for s in configured:
+                if s["id"] in active_ids:
+                    state_str = "[success]ENABLED[/success]"
+                elif s["enabled"]:
+                    state_str = "[warning]SERVER OFF[/warning]"
+                else:
+                    state_str = "[error]DISABLED[/error]"
+                console.print(f"  {BULLET} [label]{escape(s['id'])}[/label] ({state_str}): {escape(s['description'])}")
         mcp_skills = engine.mcp_manager.all_skills()
         if mcp_skills:
             active = {s.qualified_name for s in engine.mcp_manager.active_skills()}
@@ -712,7 +724,8 @@ async def cmd_skills(engine: Any, args: List[str]):
         target = args[1]
         enable_flag = (action == "enable")
         if target not in skills and ":" in target:
-            # A skill from an MCP server ('server:skill'); not saved to skills.json.
+            # An MCP skill ('server:skill'), offered by the server or configured
+            # in mcps.json; toggled for this session only, no file is rewritten.
             success = engine.mcp_manager.set_skill_state(target, enable_flag, engine.tool_registry)
         else:
             success = engine.skill_registry.set_skill_state(target, enable_flag)
@@ -763,7 +776,8 @@ def _print_mcp_skills(details: Dict[str, Any]) -> None:
         console.print("  [accent]Skills:[/accent]")
         for sk in skills:
             state = "" if sk["enabled"] else " [error](disabled)[/error]"
-            console.print(f"    {BULLET} [text]{escape(sk['id'])}[/text]{state}: {escape(sk['description'])}")
+            source = " [dim](mcps.json)[/dim]" if sk.get("source") == "mcps.json" else ""
+            console.print(f"    {BULLET} [text]{escape(sk['id'])}[/text]{source}{state}: {escape(sk['description'])}")
     if details.get("skills_error"):
         console.print(f"  [warning]Skills: {escape(details['skills_error'])}[/warning]")
 
