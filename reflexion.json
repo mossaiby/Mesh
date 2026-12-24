@@ -143,6 +143,18 @@
     {
       "type": "tool_failure",
       "details": "Tool 'get_game_state' failed with args {}: {\"error\": \"Error executing tool 'get_game_state': Connection lost\", \"_guard\": {\"risk\": \"unknown\", \"verdict\": \"allow\", \"reason\": \"Safety Guard (LLM layer) is disabled; no static rule matched.\"}}"
+    },
+    {
+      "type": "tool_failure",
+      "details": "Tool 'start_game' failed with args {}: {\"error\": \"Error executing tool 'start_game': Connection lost\", \"_guard\": {\"risk\": \"unknown\", \"verdict\": \"allow\", \"reason\": \"Safety Guard (LLM layer) is disabled; no static rule matched.\"}}"
+    },
+    {
+      "type": "tool_failure",
+      "details": "Tool 'start_game' failed with args {}: {\"error\": \"Error executing tool 'start_game': Connection lost\", \"_guard\": {\"risk\": \"unknown\", \"verdict\": \"allow\", \"reason\": \"Safety Guard (LLM layer) is disabled; no static rule matched.\"}}"
+    },
+    {
+      "type": "tool_failure",
+      "details": "Tool 'start_game' failed with args {}: {\"error\": \"Error executing tool 'start_game': Connection lost\", \"_guard\": {\"risk\": \"unknown\", \"verdict\": \"allow\", \"reason\": \"Safety Guard (LLM layer) is disabled; no static rule matched.\"}}"
     }
   ],
   "lessons": []
