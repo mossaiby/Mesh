@@ -4,6 +4,8 @@ import contextlib
 import html
 import json
 import re
+import socket
+import sys
 import types
 
 import aiohttp
@@ -303,3 +305,30 @@ def test_other_tool_text_stays_plain_and_escaped():
 def test_long_tool_text_is_cut():
     _, text = _shown("write_file", path="a.py", content="x = 1\n" * 10_000, note="tail")
     assert "more characters)" in text and len(text) < tool_text.MAX_TEXT + 200
+
+
+# --- leaving ---
+
+@pytest.mark.skipif(sys.platform != "win32", reason="asyncio's Windows event loop")
+@pytest.mark.asyncio
+async def test_a_connection_dropped_on_exit_prints_no_traceback(monkeypatch, caplog):
+    failures = []
+
+    def shutdown(self, how):
+        failures.append(how)
+        raise ConnectionResetError(10054, "An existing connection was forcibly closed by the remote host")
+
+    async with _server() as (ui, http):
+        async with http.get(f"http://127.0.0.1:{ui.port}/style.css") as response:
+            await response.read()
+        monkeypatch.setattr(socket.socket, "shutdown", shutdown)
+    await asyncio.sleep(0.05)
+    assert failures and "Exception in callback" not in caplog.text
+
+    # Anything else is still reported.
+    def broken():
+        raise ConnectionResetError("elsewhere")
+
+    asyncio.get_running_loop().call_soon(broken)
+    await asyncio.sleep(0.05)
+    assert "Exception in callback" in caplog.text and "elsewhere" in caplog.text

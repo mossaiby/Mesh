@@ -35,6 +35,26 @@ CLIENT_BACKLOG = 5_000         # a page this far behind is dropped; it reconnect
 MIN_REDRAW_SECONDS = 0.06
 
 
+def _ignore_dropped_connections(loop: asyncio.AbstractEventLoop) -> None:
+    """
+    When a page goes away abruptly, as it does when its window closes, asyncio on
+    Windows can fail to shut down the socket that is already gone and prints a
+    traceback. Only that is silenced; every other error is reported as before.
+    """
+    previous = loop.get_exception_handler()
+
+    def handle(loop: asyncio.AbstractEventLoop, context: dict) -> None:
+        if (isinstance(context.get("exception"), (ConnectionResetError, ConnectionAbortedError))
+                and "_call_connection_lost" in context.get("message", "")):
+            return
+        if previous:
+            previous(loop, context)
+        else:
+            loop.default_exception_handler(context)
+
+    loop.set_exception_handler(handle)
+
+
 class _StreamView:
     """One streamed block of reasoning or reply text on the page. Finished Markdown
     blocks are sent once; only the block still being written is sent again."""
@@ -103,6 +123,7 @@ class WebUI(UI):
 
     async def start(self) -> None:
         self._loop = asyncio.get_running_loop()
+        _ignore_dropped_connections(self._loop)
         self._thread = threading.get_ident()
         self._prompt_ready = asyncio.Event()
 
