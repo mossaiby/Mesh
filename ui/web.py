@@ -24,7 +24,7 @@ from aiohttp import WSMsgType, web
 
 from config import APP_ROOT
 from theme import console, redirect_console
-from ui import UI, set_ui
+from ui import UI, set_ui, tool_text
 from ui.html import ConsoleStream, has_link_definitions, highlight_css, markdown_to_html, split_markdown
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -32,39 +32,7 @@ STATIC_FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/ja
                 "/style.css": ("style.css", "text/css")}
 TRANSCRIPT_LIMIT = 20_000      # messages kept for a page that reloads
 CLIENT_BACKLOG = 5_000         # a page this far behind is dropped; it reconnects
-MAX_TOOL_TEXT = 20_000
 MIN_REDRAW_SECONDS = 0.06
-
-
-def _readable(text: Any) -> str:
-    """Formats a tool's JSON arguments or result for reading."""
-    if not isinstance(text, str):
-        text = json.dumps(text, ensure_ascii=False, default=str)
-    try:
-        value = json.loads(text)
-    except ValueError:
-        value = text
-    if isinstance(value, dict):
-        parts = []
-        for key, item in value.items():
-            if isinstance(item, str):
-                parts.append(f"{key}:\n{item}" if "\n" in item else f"{key}: {item}")
-            else:
-                parts.append(f"{key}: {json.dumps(item, ensure_ascii=False, indent=2)}")
-        text = "\n".join(parts)
-    elif not isinstance(value, str):
-        text = json.dumps(value, ensure_ascii=False, indent=2)
-    if len(text) > MAX_TOOL_TEXT:
-        text = f"{text[:MAX_TOOL_TEXT]}\n... ({len(text) - MAX_TOOL_TEXT} more characters)"
-    return text
-
-
-def _failed(result: Any) -> bool:
-    try:
-        value = json.loads(result)
-    except (TypeError, ValueError):
-        return False
-    return isinstance(value, dict) and bool(value.get("error"))
 
 
 class _StreamView:
@@ -406,13 +374,14 @@ class WebUI(UI):
 
     def tool_call(self, name: str, args: str, debug_mode: bool = False) -> int:
         call_id = self.new_id()
-        self.post({"t": "tool", "id": call_id, "name": name, "args": _readable(args or "{}"),
+        self.post({"t": "tool", "id": call_id, "name": name, "summary": tool_text.summary(args or "{}"),
+                   "args": tool_text.to_html(name, args or "{}"),
                    "expanded": debug_mode}, keep=True)
         return call_id
 
     def tool_result(self, handle: int, name: str, result: Any, debug_mode: bool = False) -> None:
-        self.post({"t": "tool_result", "id": handle, "result": _readable(result),
-                   "failed": _failed(result)}, keep=True)
+        self.post({"t": "tool_result", "id": handle, "result": tool_text.to_html(name, result),
+                   "failed": tool_text.failed(result)}, keep=True)
         self.post(self._state())
 
     def clear(self) -> None:

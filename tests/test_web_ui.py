@@ -1,6 +1,9 @@
 """The graphical front end: server access rules, message flow and HTML escaping."""
 import asyncio
 import contextlib
+import html
+import json
+import re
 import types
 
 import aiohttp
@@ -8,7 +11,8 @@ import pytest
 
 from theme import console, redirect_console
 from ui.html import ConsoleStream, ansi_to_html, markdown_to_html, split_markdown
-from ui.web import WebUI, _failed, _readable
+from ui import tool_text
+from ui.web import WebUI
 
 
 class _Engine:
@@ -191,12 +195,6 @@ def test_console_output_becomes_escaped_html():
     assert console.file is before
 
 
-def test_tool_text_is_readable():
-    assert _readable('{"path": "a", "text": "x\\ny", "n": [1]}') == 'path: a\ntext:\nx\ny\nn: [\n  1\n]'
-    assert _readable("{broken") == "{broken"
-    assert _failed('{"error": "no"}') and not _failed('{"error": null}') and not _failed("text")
-
-
 # --- maths ---
 
 @pytest.mark.parametrize("source, expected", [
@@ -265,3 +263,43 @@ def test_code_is_highlighted(fence):
 def test_plain_text_blocks_stay_plain(text):
     assert "<span" not in markdown_to_html(f"```\n{text}\n```")
     assert "<span" not in markdown_to_html(f"```nosuchlanguage\n{text}\n```")
+
+
+# --- tool cards ---
+
+def _shown(tool, **fields):
+    markup = tool_text.to_html(tool, json.dumps(fields))
+    return markup, html.unescape(re.sub(r"<[^>]+>", "", markup))
+
+
+@pytest.mark.parametrize("tool, fields", [
+    ("write_file", {"path": "a.py", "content": "def f():\n    return 1\n"}),
+    ("edit_file", {"path": "src/a.cpp", "old_str": "int x;", "new_str": "float x;"}),
+    ("read_file", {"path": "a.py", "content": "L1|a3f1| def f():\nL2|00ff|     return '<b>'"}),
+    ("edit_file", {"status": "success", "diff": "--- a\n+++ b\n@@ -1 +1 @@\n-x\n+y"}),
+    ("execute_python", {"code": "print(1)"}),
+    ("shell", {"command": "cd src && echo $HOME"}),
+    ("shell", {"stdout": "diff --git a/x b/x\n+y"}),
+])
+def test_code_in_tool_cards_is_highlighted_without_changing_it(tool, fields):
+    markup, text = _shown(tool, **fields)
+    assert re.search(r'class="code">.*<span class="[a-z]', markup, re.DOTALL)
+    assert "<b>" not in markup
+    for value in fields.values():
+        assert value in text
+
+
+def test_other_tool_text_stays_plain_and_escaped():
+    for fields in ({"stdout": "def f(): pass"}, {"url": "http://x", "content": "import this"},
+                   {"path": "notes.unknown", "content": "x = 1"}, {"error": "<script>"}, {"path": 3, "content": "x"}):
+        markup, text = _shown("some_tool", **fields)
+        assert 'class="code"' not in markup and "<script" not in markup
+        assert str(list(fields.values())[-1]) in text
+    assert tool_text.to_html("t", "{broken <b>") == "{broken &lt;b&gt;"
+    assert tool_text.failed('{"error": "no"}') and not tool_text.failed('{"error": null}') and not tool_text.failed("x")
+    assert tool_text.summary('{"path": "a", "text": "x\\ny"}') == "path: a, text: x y"
+
+
+def test_long_tool_text_is_cut():
+    _, text = _shown("write_file", path="a.py", content="x = 1\n" * 10_000, note="tail")
+    assert "more characters)" in text and len(text) < tool_text.MAX_TEXT + 200

@@ -87,6 +87,12 @@ function renderMath(root) {
   }
 }
 
+function toolText(html) {
+  const node = el("pre", "text");
+  node.innerHTML = html;
+  return node;
+}
+
 function clearAll() {
   transcript.replaceChildren();
   streams.clear();
@@ -155,9 +161,9 @@ const handlers = {
   tool(m) {
     const box = el("details"), summary = el("summary");
     const status = el("span", "", "running…");
-    summary.append(el("b", "", m.name), " ", status, " ", el("span", "", m.args.replace(/\s+/g, " ").slice(0, 200)));
+    summary.append(el("b", "", m.name), " ", status, " ", el("span", "", m.summary));
     box.open = m.expanded;
-    box.append(summary, el("h4", "", "Arguments"), el("pre", "text", m.args || "none"));
+    box.append(summary, el("h4", "", "Arguments"), toolText(m.args || "none"));
     transcript.append(box);
     tools.set(m.id, { box, status });
   },
@@ -166,7 +172,7 @@ const handlers = {
     if (!tool) return;
     tool.status.textContent = m.failed ? "failed" : "";
     tool.status.className = m.failed ? "failed" : "";
-    tool.box.append(el("h4", "", "Result"), el("pre", "text", m.result));
+    tool.box.append(el("h4", "", "Result"), toolText(m.result));
     tools.delete(m.id);
   },
   ask(m) { showQuestion(m); },

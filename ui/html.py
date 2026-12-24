@@ -12,6 +12,7 @@ from typing import Callable, Tuple
 from markdown_it import MarkdownIt
 from pygments import highlight
 from pygments.formatters import HtmlFormatter
+from pygments.lexer import Lexer
 from rich.ansi import AnsiDecoder
 from rich.color import ColorType
 from rich.console import Console
@@ -24,11 +25,16 @@ from ui.latex import add_math
 _MAX_HIGHLIGHT = 200_000
 
 
+def highlight_code(code: str, lexer: Lexer) -> str:
+    html = highlight(code, lexer, HtmlFormatter(nowrap=True))
+    return html if code.endswith("\n") else html.removesuffix("\n")  # Pygments adds one
+
+
 def _highlight(code: str, lang: str, _attrs: str) -> str:
     lexer = find_lexer(code, lang) if len(code) <= _MAX_HIGHLIGHT else None
     if lexer is None:
         return ""  # markdown-it escapes it itself
-    return highlight(code, lexer, HtmlFormatter(nowrap=True))
+    return highlight_code(code, lexer)
 
 
 def _link_open(self, tokens, idx, options, env):
@@ -68,8 +74,8 @@ def has_link_definitions(source: str) -> bool:
 
 
 def highlight_css() -> str:
-    light = HtmlFormatter(style="default").get_style_defs(".md code")
-    dark = HtmlFormatter(style="github-dark").get_style_defs(".md code")
+    light = HtmlFormatter(style="default").get_style_defs([".md code", ".code"])
+    dark = HtmlFormatter(style="github-dark").get_style_defs([".md code", ".code"])
     return f"{light}\n@media (prefers-color-scheme: dark) {{\n{dark}\n}}\n"
 
 

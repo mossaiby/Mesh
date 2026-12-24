@@ -91,6 +91,9 @@ details pre.text {
   font: 12.5px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
 }
 
+pre.text .code { background: none; }
+pre.text .key { color: var(--muted); user-select: text; }
+
 .ask { margin: 14px auto; padding: 14px 16px; border: 1px solid var(--ask); border-radius: 8px; outline: none; }
 .ask .question { max-height: 45vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
