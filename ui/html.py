@@ -12,26 +12,23 @@ from typing import Callable, Tuple
 from markdown_it import MarkdownIt
 from pygments import highlight
 from pygments.formatters import HtmlFormatter
-from pygments.lexers import get_lexer_by_name
-from pygments.util import ClassNotFound
 from rich.ansi import AnsiDecoder
 from rich.color import ColorType
 from rich.console import Console
 from rich.style import Style
 
 from render.stream_renderer import split_finished_blocks
+from ui.code_language import find_lexer
 from ui.latex import add_math
 
 _MAX_HIGHLIGHT = 200_000
 
 
 def _highlight(code: str, lang: str, _attrs: str) -> str:
-    if not lang or len(code) > _MAX_HIGHLIGHT:
+    lexer = find_lexer(code, lang) if len(code) <= _MAX_HIGHLIGHT else None
+    if lexer is None:
         return ""  # markdown-it escapes it itself
-    try:
-        return highlight(code, get_lexer_by_name(lang, stripnl=False), HtmlFormatter(nowrap=True))
-    except ClassNotFound:
-        return ""
+    return highlight(code, lexer, HtmlFormatter(nowrap=True))
 
 
 def _link_open(self, tokens, idx, options, env):

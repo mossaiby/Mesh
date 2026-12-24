@@ -244,3 +244,24 @@ async def test_katex_is_served_locally():
                 assert "Content-Security-Policy" in response.headers
         async with http.get(f"http://127.0.0.1:{ui.port}/katex/..%2f..%2f..%2fconfig.json") as response:
             assert response.status in (403, 404)
+
+
+# --- code highlighting ---
+
+@pytest.mark.parametrize("fence", [
+    "```python\nx = 1\n```", "```Python title=a\nx = 1\n```", "```{python}\nx = 1\n```", "```python:src/main.py\nx = 1\n```",
+    "```python,linenos\nx = 1\n```", '```jsonc\n{"a": 1} // note\n```', "```\ndef f(x):\n    return x\n```",
+    "```\nimport numpy as np\n```", '```\n{"a": [1, 2]}\n```', "```\n#include <vector>\nint x;\n```",
+    "```\nconst a = () => 1;\n```", "```\npip install mesh\n```", "```\nSELECT a FROM b\n```",
+])
+def test_code_is_highlighted(fence):
+    assert "<span class=" in markdown_to_html(fence)
+
+
+@pytest.mark.parametrize("text", [
+    "+---+    +---+\n| A | -> | B |\n+---+    +---+", "Just a note.\nFor example: this one.", "src/\n  main.py\n  ui/",
+    "2026-01-01 10:00 INFO import finished", "Result: 42", "<not json", "[1] first reference",
+])
+def test_plain_text_blocks_stay_plain(text):
+    assert "<span" not in markdown_to_html(f"```\n{text}\n```")
+    assert "<span" not in markdown_to_html(f"```nosuchlanguage\n{text}\n```")
