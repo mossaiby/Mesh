@@ -7,7 +7,7 @@ import aiohttp
 import pytest
 
 from theme import console, redirect_console
-from ui.html import ConsoleStream, ansi_to_html, markdown_to_html
+from ui.html import ConsoleStream, ansi_to_html, markdown_to_html, split_markdown
 from ui.web import WebUI, _failed, _readable
 
 
@@ -195,3 +195,52 @@ def test_tool_text_is_readable():
     assert _readable('{"path": "a", "text": "x\\ny", "n": [1]}') == 'path: a\ntext:\nx\ny\nn: [\n  1\n]'
     assert _readable("{broken") == "{broken"
     assert _failed('{"error": "no"}') and not _failed('{"error": null}') and not _failed("text")
+
+
+# --- maths ---
+
+@pytest.mark.parametrize("source, expected", [
+    ("Let $a_1 * b_2$ and \\(c_1 * d\\).",
+     '<p>Let <span class="math">a_1 * b_2</span> and <span class="math">c_1 * d</span>.</p>\n'),
+    ("so $$x<y$$ holds", '<p>so <span class="math display">x&lt;y</span> holds</p>\n'),
+    ("text\n$$\na\n- b\n\n= c\n$$\nmore",
+     '<p>text</p>\n<div class="math display">a\n- b\n\n= c</div><p>more</p>\n'),
+    ("\\[ K u = f \\].", '<div class="math display">K u = f.</div>'),
+    ("\\begin{align}\na &= b \\\\\nc &= d\n\\end{align}",
+     '<div class="math display">\\begin{align}a &amp;= b \\\\\nc &amp;= d\\end{align}</div>'),
+    ("- item\n  $$\n  x\n  $$\n- next",
+     '<ul>\n<li>item<div class="math display">x</div></li>\n<li>next</li>\n</ul>\n'),
+])
+def test_maths_is_kept_away_from_markdown(source, expected):
+    assert markdown_to_html(source) == expected
+
+
+@pytest.mark.parametrize("source", [
+    "It costs $5 and then $10.", "From $5-$10 a month", "`$HOME` and `$PATH`", "```sh\necho $A $B\n$$\n```",
+    "\\$x\\$", "a $ b $ c", "$$\nnever closed\n\nmore *text*", "an open \\(x",
+])
+def test_ordinary_dollars_are_not_maths(source):
+    assert "math" not in markdown_to_html(source)
+
+
+def test_streamed_display_formula_stays_in_one_block():
+    source = "Intro.\n\n$$\na\n\n- b\n$$\n\nAfter.\n"
+    finished, pending = [], ""
+    for char in source:
+        pending += char
+        if char == "\n":
+            done, pending = split_markdown(pending)
+            finished.append(done)
+    assert [part for part in finished if part] == ["Intro.\n\n", "$$\na\n\n- b\n$$\n\n"]
+    assert markdown_to_html("$$\na_1\n", partial=True) == '<div class="math-source">a_1</div>'
+
+
+@pytest.mark.asyncio
+async def test_katex_is_served_locally():
+    async with _server() as (ui, http):
+        for name in ("katex.min.js", "katex.min.css", "fonts/KaTeX_Main-Regular.woff2"):
+            async with http.get(f"http://127.0.0.1:{ui.port}/katex/{name}") as response:
+                assert response.status == 200
+                assert "Content-Security-Policy" in response.headers
+        async with http.get(f"http://127.0.0.1:{ui.port}/katex/..%2f..%2f..%2fconfig.json") as response:
+            assert response.status in (403, 404)

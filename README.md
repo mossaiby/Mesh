@@ -134,6 +134,7 @@ python main.py --browser
 `mesh --gui` opens Mesh in its own window. It is the same engine with the same commands, sessions and history as the terminal, plus:
 
 - replies that stream without flicker, so you can scroll up and read while more text arrives;
+- typeset maths: `$x$` or `\(x\)` in a line, `$$x$$`, `\[x\]` or environments such as `align` on their own (with a bundled copy of [KaTeX](https://katex.org/), so it works offline);
 - collapsible reasoning and tool calls, including each tool's result;
 - buttons for approvals, a searchable model picker, and completion for commands and `@` paths;
 - a Stop button (or `Esc`), and messages you can queue while Mesh is working.

@@ -15,11 +15,11 @@ _block_parser = MarkdownIt().enable("strikethrough").enable("table")
 _SELF_SEPARATING = {"bullet_list_open", "ordered_list_open", "blockquote_open", "table_open"}
 
 
-def _top_level_blocks(source: str) -> list:
-    return [t for t in _block_parser.parse(source) if t.level == 0 and t.nesting >= 0 and t.map]
+def _top_level_blocks(source: str, parser: MarkdownIt = _block_parser) -> list:
+    return [t for t in parser.parse(source, {"partial": True}) if t.level == 0 and t.nesting >= 0 and t.map]
 
 
-def split_finished_blocks(source: str) -> Tuple[str, str]:
+def split_finished_blocks(source: str, parser: MarkdownIt = _block_parser) -> Tuple[str, str]:
     """
     Splits streamed Markdown into (finished, pending). Every top-level block but
     the last is finished: later text can only extend the last one. A line that is
@@ -27,7 +27,7 @@ def split_finished_blocks(source: str) -> Tuple[str, str]:
     else (a lone "2" becoming the list item "2. ...").
     """
     complete = source[:source.rfind("\n") + 1]
-    blocks = _top_level_blocks(complete)
+    blocks = _top_level_blocks(complete, parser)
     if len(blocks) < 2:
         return "", source
     lines = complete.split("\n")

@@ -23,10 +23,9 @@ from typing import Any, AsyncGenerator, Dict, List, Optional, Tuple
 from aiohttp import WSMsgType, web
 
 from config import APP_ROOT
-from render.stream_renderer import split_finished_blocks
 from theme import console, redirect_console
 from ui import UI, set_ui
-from ui.html import ConsoleStream, has_link_definitions, highlight_css, markdown_to_html
+from ui.html import ConsoleStream, has_link_definitions, highlight_css, markdown_to_html, split_markdown
 
 STATIC_DIR = Path(__file__).parent / "static"
 STATIC_FILES = {"/": ("index.html", "text/html"), "/app.js": ("app.js", "text/javascript"),
@@ -86,7 +85,7 @@ class _StreamView:
         self.source += text
         self.pending = (self.pending + text).replace("\r\n", "\n")
         if "\n" in text:
-            finished, rest = split_finished_blocks(self.pending)
+            finished, rest = split_markdown(self.pending)
             if finished:
                 self.pending = rest
                 self.ui.post({"t": "block", "id": self.id, "html": markdown_to_html(finished)}, keep=True)
@@ -101,7 +100,7 @@ class _StreamView:
     def _redraw(self) -> None:
         self._timer = None
         begun = time.monotonic()
-        self.ui.post_tail(self.id, markdown_to_html(self.pending))
+        self.ui.post_tail(self.id, markdown_to_html(self.pending, partial=True))
         now = time.monotonic()
         # A huge code block takes longer to highlight: redraw it less often.
         self._next_redraw = now + max(MIN_REDRAW_SECONDS, 5 * (now - begun))
@@ -143,6 +142,7 @@ class WebUI(UI):
         for route in STATIC_FILES:
             app.router.add_get(route, self._serve_static)
         app.router.add_get("/highlight.css", self._serve_highlight_css)
+        app.router.add_static("/katex", STATIC_DIR / "katex")
         app.router.add_get("/ws", self._serve_socket)
         self._runner = web.AppRunner(app, access_log=None, shutdown_timeout=1.0)
         await self._runner.setup()
@@ -170,7 +170,7 @@ class WebUI(UI):
             response.headers.update({
                 "Content-Security-Policy": (
                     "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-                    f"connect-src 'self' ws://127.0.0.1:{self.port}; img-src data:; "
+                    f"connect-src 'self' ws://127.0.0.1:{self.port}; img-src data:; font-src 'self'; "
                     "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
                 ),
                 "X-Content-Type-Options": "nosniff",
@@ -300,7 +300,7 @@ class WebUI(UI):
             self.engine.interrupt()
             self.post(self._state())
         elif kind == "size":
-            console.width = max(60, min(200, int(message["cols"])))
+            console.width = max(40, min(500, int(message["cols"])))
         elif kind == "complete":
             client.put_nowait({"t": "completions", "seq": message["seq"],
                                "items": self._completions(message["text"])})

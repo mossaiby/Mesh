@@ -63,6 +63,30 @@ function addCopyButtons(root) {
   }
 }
 
+// Typesetting is cached because the block being written is replaced many times a second.
+const typeset = new Map();
+function renderMath(root) {
+  for (const node of root.querySelectorAll(".math")) {
+    const source = node.textContent, displayMode = node.classList.contains("display");
+    const key = `${displayMode} ${source}`;
+    if (!typeset.has(key)) {
+      if (typeset.size > 1000) typeset.clear();
+      try {
+        typeset.set(key, { html: katex.renderToString(source, { displayMode, strict: false }) });
+      } catch (error) {
+        typeset.set(key, { error: error.message });
+      }
+    }
+    const { html, error } = typeset.get(key);
+    if (html) {
+      node.innerHTML = html;
+    } else {  // not valid LaTeX: leave the source readable
+      node.classList.add("invalid");
+      node.title = error;
+    }
+  }
+}
+
 function clearAll() {
   transcript.replaceChildren();
   streams.clear();
@@ -107,12 +131,15 @@ const handlers = {
     const piece = el("template");
     piece.innerHTML = m.html;
     addCopyButtons(piece.content);
+    renderMath(piece.content);
     stream.tail.replaceChildren();
     stream.blocks.append(piece.content);
   },
   tail(m) {
     const stream = streams.get(m.id);
-    if (stream) stream.tail.innerHTML = m.html;
+    if (!stream) return;
+    stream.tail.innerHTML = m.html;
+    renderMath(stream.tail);
   },
   whole(m) {
     const stream = streams.get(m.id);
@@ -207,7 +234,7 @@ function connect() {
 let lastCols = 0;
 function reportSize() {
   const probe = el("pre", "out", "0".repeat(100));
-  probe.style.cssText = "position:absolute;visibility:hidden";
+  probe.style.cssText = "position:absolute;visibility:hidden;white-space:pre";
   transcript.append(probe);
   const cols = Math.floor(transcript.clientWidth / (probe.getBoundingClientRect().width / 100));
   probe.remove();

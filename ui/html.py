@@ -7,7 +7,7 @@ reply send data to whoever hosts it.
 import io
 import threading
 from html import escape
-from typing import Callable
+from typing import Callable, Tuple
 
 from markdown_it import MarkdownIt
 from pygments import highlight
@@ -18,6 +18,9 @@ from rich.ansi import AnsiDecoder
 from rich.color import ColorType
 from rich.console import Console
 from rich.style import Style
+
+from render.stream_renderer import split_finished_blocks
+from ui.latex import add_math
 
 _MAX_HIGHLIGHT = 200_000
 
@@ -48,10 +51,17 @@ _markdown = MarkdownIt("commonmark", {"html": False, "highlight": _highlight})
 _markdown.enable(["table", "strikethrough"])
 _markdown.add_render_rule("link_open", _link_open)
 _markdown.add_render_rule("image", _image)
+add_math(_markdown)
 
 
-def markdown_to_html(source: str) -> str:
-    return _markdown.render(source)
+def markdown_to_html(source: str, partial: bool = False) -> str:
+    """`partial` means that more text may follow (see ui/latex.py)."""
+    return _markdown.render(source, {"partial": partial})
+
+
+def split_markdown(source: str) -> Tuple[str, str]:
+    """Splits a reply that is still arriving into (finished blocks, the rest)."""
+    return split_finished_blocks(source, _markdown)
 
 
 def has_link_definitions(source: str) -> bool:
