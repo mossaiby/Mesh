@@ -352,16 +352,16 @@ class MeshEngine:
 
                     if user_input.startswith("!"):
                         cmd_text = user_input[1:].strip()
-                        await self.cmd_registry.dispatch(f"/shell {cmd_text}")
+                        await self._run_command(f"/shell {cmd_text}")
                         continue
 
                     if user_input.startswith("#"):
                         code_text = user_input[1:].strip()
-                        await self.cmd_registry.dispatch(f"/python {code_text}")
+                        await self._run_command(f"/python {code_text}")
                         continue
 
                     if self.cmd_registry.is_command(user_input):
-                        handled = await self.cmd_registry.dispatch(user_input)
+                        handled = await self._run_command(user_input)
                         if not self.is_running:
                             break
                         if not handled:
@@ -493,16 +493,29 @@ class MeshEngine:
         an active turn interrupts just that turn and returns control to
         the queue, rather than quitting Mesh entirely (see turn_queue.py's
         docstring for what is and isn't covered)."""
-        self._current_turn_task = asyncio.create_task(self.process_inference(pre_prompt_count))
+        await self._run_interruptible(self.process_inference(pre_prompt_count), "Turn")
+
+    async def _run_command(self, text: str) -> bool:
+        """Dispatches a slash command so that it can be interrupted like a turn.
+        Returns False if there is no such command."""
+        return await self._run_interruptible(self.cmd_registry.dispatch(text), "Command") is not False
+
+    async def _run_interruptible(self, coro, what: str):
+        self._current_turn_task = asyncio.create_task(coro)
         try:
-            await self._current_turn_task
+            return await self._current_turn_task
         except asyncio.CancelledError:
-            console.print("\n[warning]Turn interrupted.[/warning]")
+            console.print(f"\n[warning]{what} interrupted.[/warning]")
         except KeyboardInterrupt:
             self._current_turn_task.cancel()
-            console.print("\n[warning]Turn interrupted.[/warning]")
+            console.print(f"\n[warning]{what} interrupted.[/warning]")
         finally:
             self._current_turn_task = None
+
+    def interrupt(self) -> None:
+        """Stops the turn or command that is running, if any. Mesh keeps going."""
+        if self._current_turn_task is not None:
+            self._current_turn_task.cancel()
 
     async def process_inference(self, pre_prompt_count: Optional[int] = None):
         """Delegates turn inference and multi-step tool execution loop to InferenceCoordinator."""

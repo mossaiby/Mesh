@@ -123,7 +123,24 @@ python main.py path/to/script.txt --non-interactive
 
 # Replace emoji/Unicode output with plain-ASCII equivalents (for terminals that can't render Unicode)
 python main.py --ascii
+
+# Use the graphical interface, in its own window or in a browser tab
+python main.py --gui
+python main.py --browser
 ```
+
+### Graphical interface
+
+`mesh --gui` opens Mesh in its own window. It is the same engine with the same commands, sessions and history as the terminal, plus:
+
+- replies that stream without flicker, so you can scroll up and read while more text arrives;
+- collapsible reasoning and tool calls, including each tool's result;
+- buttons for approvals, a searchable model picker, and completion for commands and `@` paths;
+- a Stop button (or `Esc`), and messages you can queue while Mesh is working.
+
+`Enter` sends, `Shift+Enter` adds a line, `Tab` completes, and `Up` recalls earlier messages. Closing the window quits Mesh. The window needs [pywebview](https://pywebview.flowrl.com/) (in `requirements.txt`); on Linux it also needs GTK or Qt. Without it, Mesh opens a browser tab instead.
+
+The page is served on `127.0.0.1` only and needs a random token that changes on every start. In `--browser` mode the address contains that token, so don't share it: whoever has it on your computer can run commands through Mesh.
 
 ---
 

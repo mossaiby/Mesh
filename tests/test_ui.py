@@ -46,6 +46,12 @@ class ScriptedUI(UI):
     async def render_stream(self, chunks, debug_mode=False):
         return "".join([c["value"] async for c in chunks]), ""
 
+    def tool_call(self, name, args, debug_mode=False):
+        self.asked.append(name)
+
+    def tool_result(self, handle, name, result, debug_mode=False):
+        self.asked.append(result)
+
     def clear(self):
         self.asked.append("clear")
 

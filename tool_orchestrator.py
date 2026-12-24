@@ -1,9 +1,7 @@
 import asyncio
 from typing import List, Dict, Any, Tuple
-from rich.markup import escape
 import reflexion
-from theme import console
-from glyphs import LIGHTNING, WRENCH
+from ui import get_ui
 
 
 class ToolOrchestrator:
@@ -67,26 +65,21 @@ class ToolOrchestrator:
         batches = self.partition_tool_calls(active_calls)
 
         for is_readonly, call_batch in batches:
-            for tool_call in call_batch:
-                name_escaped = escape(str(tool_call.get("name", "")))
-                args_escaped = escape(str(tool_call.get("args", "")))
-                if self.debug_mode:
-                    console.print(f"[brand]{WRENCH} DEBUG - Tool Request:[/brand] [tool]{name_escaped}[/tool]([dim]{args_escaped}[/dim])")
-                else:
-                    console.print(f"[accent]{LIGHTNING} Tool Request:[/accent] [tool]{name_escaped}[/tool]([dim]{args_escaped}[/dim])")
+            ui = get_ui()
+            handles = [
+                ui.tool_call(str(tc.get("name", "")), str(tc.get("args", "")), self.debug_mode)
+                for tc in call_batch
+            ]
 
             if is_readonly and len(call_batch) > 1:
                 results = await asyncio.gather(*(self.tool_registry.execute(tc["name"], tc["args"]) for tc in call_batch))
             else:
                 results = [await self.tool_registry.execute(call_batch[0]["name"], call_batch[0]["args"])]
 
-            for tool_call, tool_result in zip(call_batch, results):
+            for handle, tool_call, tool_result in zip(handles, call_batch, results):
                 self.session_logger.log_tool_call(tool_call["name"], tool_call["args"], tool_result)
 
-                if self.debug_mode:
-                    name_escaped = escape(str(tool_call.get("name", "")))
-                    console.print(f"[brand]{WRENCH} DEBUG - Tool Result ([tool]{name_escaped}[/tool]):[/brand]")
-                    console.print(tool_result, markup=False)
+                ui.tool_result(handle, str(tool_call.get("name", "")), tool_result, self.debug_mode)
 
                 if isinstance(tool_result, str) and '"error":' in tool_result:
                     reflexion.record_reflexion_event(

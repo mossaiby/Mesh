@@ -1,0 +1,197 @@
+"""The graphical front end: server access rules, message flow and HTML escaping."""
+import asyncio
+import contextlib
+import types
+
+import aiohttp
+import pytest
+
+from theme import console, redirect_console
+from ui.html import ConsoleStream, ansi_to_html, markdown_to_html
+from ui.web import WebUI, _failed, _readable
+
+
+class _Engine:
+    def __init__(self):
+        self.interrupted = 0
+        self.current_mode = "build"
+        self.session_prompt_tokens = self.session_completion_tokens = 0
+        self.session_cost_usd = 0.0
+        self.config_mgr = types.SimpleNamespace(config=types.SimpleNamespace(models={}, active_model="m"))
+        self.prompt_session = types.SimpleNamespace(history=None, get_history_entries=lambda limit: [(None, "old")])
+
+    def interrupt(self):
+        self.interrupted += 1
+
+
+@contextlib.asynccontextmanager
+async def _server():
+    ui = WebUI(_Engine())
+    await ui.start()
+    try:
+        async with aiohttp.ClientSession() as http:
+            yield ui, http
+    finally:
+        await ui.stop()
+
+
+@contextlib.asynccontextmanager
+async def _page(ui, http):
+    origin = f"http://127.0.0.1:{ui.port}"
+    async with http.ws_connect(f"{origin}/ws", origin=origin) as socket:
+        await socket.send_str(ui.token)
+        yield socket
+
+
+async def _until(socket, kind):
+    """Reads messages up to the first of `kind`; returns all of them."""
+    seen = []
+    while not seen or seen[-1]["t"] != kind:
+        seen.append(await socket.receive_json(timeout=5))
+    return seen
+
+
+# --- who may connect ---
+
+@pytest.mark.asyncio
+async def test_only_our_own_page_with_the_token_can_connect():
+    async with _server() as (ui, http):
+        base = f"http://127.0.0.1:{ui.port}"
+        assert ui._runner.addresses[0][0] == "127.0.0.1"
+
+        for origin in (None, "http://evil.example", "http://127.0.0.1:1"):
+            with pytest.raises(aiohttp.WSServerHandshakeError):
+                await http.ws_connect(f"{base}/ws", origin=origin)
+
+        async with http.get(base, headers={"Host": f"evil.example:{ui.port}"}) as response:
+            assert response.status == 403
+        async with http.get(base) as response:
+            assert response.status == 200
+            assert "script-src 'self'" in response.headers["Content-Security-Policy"]
+            assert ui.token not in await response.text()
+
+        async with http.ws_connect(f"{base}/ws", origin=base) as socket:
+            await socket.send_str("wrong")
+            assert (await socket.receive(timeout=5)).type == aiohttp.WSMsgType.CLOSE
+            assert socket.close_code == 4401
+        assert not ui._clients
+
+
+# --- conversation ---
+
+@pytest.mark.asyncio
+async def test_prompt_round_trip_and_replay_for_a_reloaded_page():
+    async with _server() as (ui, http):
+        async with _page(ui, http) as page:
+            assert (await _until(page, "state"))[0] == {"t": "reset", "history": ["old"]}
+            waiting = asyncio.create_task(ui.read_prompt(ui.engine))
+            await page.send_json({"t": "nonsense"})
+            await page.send_json({"t": "prompt", "text": "  hello "})
+            assert await asyncio.wait_for(waiting, 5) == "hello"
+
+            async def chunks():
+                for value in ("First.\n\nSec", "ond.\n\n", "See [x][1].\n\n", "[1]: http://e.com\n"):
+                    yield {"type": "content", "value": value}
+
+            content, _ = await ui.render_stream(chunks())
+            assert content.startswith("First.") and content.endswith("e.com\n")
+
+        async with _page(ui, http) as page:
+            seen = await _until(page, "state")
+            assert {"t": "user", "text": "hello"} in seen
+            assert [m["html"] for m in seen if m["t"] == "block"][0] == "<p>First.</p>\n"
+            assert 'href="http://e.com"' in next(m for m in seen if m["t"] == "whole")["html"]
+            assert ui._tails == {}
+
+
+@pytest.mark.asyncio
+async def test_answers_are_checked_against_the_options():
+    async with _server() as (ui, http):
+        async with _page(ui, http) as page:
+            await _until(page, "state")
+
+            async def answer(question, value):
+                task = asyncio.create_task(question)
+                message = (await _until(page, "ask"))[-1]
+                await page.send_json({"t": "answer", "id": message["id"], "value": value})
+                return await asyncio.wait_for(task, 5)
+
+            options = ["Allow Once", "Deny"]
+            assert await answer(ui.ask("?", options, allow_custom=False), "Allow Once") == "Allow Once"
+            assert await answer(ui.ask("?", options, allow_custom=False), "Allow everything") is None
+            assert await answer(ui.ask("?", options, allow_custom=False), None) is None
+            assert await answer(ui.ask("?", options), "something else") == "something else"
+            assert await answer(ui.pick("?", ["a"]), "b") is None
+            assert await answer(ui.confirm("?", "Continue", "Stop"), "yes") is False
+            assert await answer(ui.confirm("?", "Continue", "Stop"), True) is True
+            assert ui._questions == {}
+
+
+@pytest.mark.asyncio
+async def test_stop_returns_queued_messages_and_interrupts():
+    async with _server() as (ui, http):
+        async with _page(ui, http) as page:
+            await _until(page, "state")
+            await page.send_json({"t": "prompt", "text": "later"})
+            await page.send_json({"t": "stop"})
+            assert (await _until(page, "restore"))[-1]["text"] == "later"
+            assert ui.engine.interrupted == 1 and not ui._prompts
+
+
+@pytest.mark.asyncio
+async def test_closing_the_window_cancels_questions_and_ends_the_prompt_loop():
+    async with _server() as (ui, _):
+        question = asyncio.create_task(ui.ask("Allow?", ["Allow", "Deny"], allow_custom=False))
+        await asyncio.sleep(0)
+        ui.quit()
+        assert await question is None
+        assert await ui.ask("Allow?", ["Allow"]) is None
+        with pytest.raises(EOFError):
+            await ui.read_prompt(ui.engine)
+
+
+@pytest.mark.asyncio
+async def test_interrupting_a_command_keeps_mesh_running():
+    from engine import MeshEngine
+    engine = MeshEngine.__new__(MeshEngine)
+    engine._current_turn_task = None
+
+    async def dispatch(text):
+        await asyncio.sleep(30 if text == "/slow" else 0)
+        return text != "/unknown"
+
+    engine.cmd_registry = types.SimpleNamespace(dispatch=dispatch)
+    asyncio.get_running_loop().call_later(0.05, engine.interrupt)
+    assert await asyncio.wait_for(engine._run_command("/slow"), 5) is True
+    assert await engine._run_command("/unknown") is False
+    engine.interrupt()  # nothing running: no effect
+
+
+# --- HTML ---
+
+def test_model_text_cannot_inject_html_or_load_images():
+    html = markdown_to_html('<img src=x onerror=1> ![a"b](http://e.com/p?secret) [l](javascript:alert(1))')
+    assert "<img" not in html and 'href="javascript' not in html
+    assert '<a href="http://e.com/p?secret"' in html
+    assert "<script" not in markdown_to_html("```python\n<script>\n```\n```x<y\n<script>\n```")
+
+
+def test_console_output_becomes_escaped_html():
+    assert ansi_to_html("\x1b[1;31m<b>\x1b[0m ok") == '<span style="color:var(--ansi1);font-weight:600">&lt;b&gt;</span> ok'
+    out = []
+    before = console.file
+    restore = redirect_console(ConsoleStream(out.append), width=70)
+    try:
+        console.print("[error]a < b[/error]")
+        console.print("no newline yet", end="")
+        assert console.width == 70 and len(out) == 1
+    finally:
+        restore()
+    assert "a &lt; b" in out[0] and "var(--ansi1)" in out[0]
+    assert console.file is before
+
+
+def test_tool_text_is_readable():
+    assert _readable('{"path": "a", "text": "x\\ny", "n": [1]}') == 'path: a\ntext:\nx\ny\nn: [\n  1\n]'
+    assert _readable("{broken") == "{broken"
+    assert _failed('{"error": "no"}') and not _failed('{"error": null}') and not _failed("text")

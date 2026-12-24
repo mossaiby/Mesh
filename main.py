@@ -36,6 +36,10 @@ def main():
     parser.add_argument("-r", "--resume", action="store_true", help="Resume the most recently saved disk session")
     parser.add_argument("--ascii", action="store_true", help="Replace all emoji/Unicode symbols in Mesh's output with plain-ASCII equivalents, for terminals that can't render Unicode")
 
+    # Front end
+    parser.add_argument("-g", "--gui", action="store_true", help="Use the graphical interface in its own window instead of the terminal")
+    parser.add_argument("--browser", action="store_true", help="Like --gui, but in a tab of your web browser")
+
     parsed_args = parser.parse_args()
     script_path = parsed_args.file or parsed_args.script
 
@@ -52,16 +56,20 @@ def main():
         os.chdir(target_dir)
 
     engine = MeshEngine()
+    run_args = dict(
+        script_file=script_path,
+        non_interactive=parsed_args.non_interactive,
+        log_file=parsed_args.log,
+        session_name=parsed_args.session,
+        resume_latest=parsed_args.resume
+    )
+    if parsed_args.gui or parsed_args.browser:
+        from ui.web import run_gui  # needs aiohttp, which the terminal does not
+        session = run_gui(engine, use_browser=parsed_args.browser, **run_args)
+    else:
+        session = engine.run(**run_args)
     try:
-        asyncio.run(
-            engine.run(
-                script_file=script_path,
-                non_interactive=parsed_args.non_interactive,
-                log_file=parsed_args.log,
-                session_name=parsed_args.session,
-                resume_latest=parsed_args.resume
-            )
-        )
+        asyncio.run(session)
     except (KeyboardInterrupt, EOFError):
         pass
 

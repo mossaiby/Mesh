@@ -1,0 +1,40 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Mesh</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/style.css">
+<link rel="stylesheet" href="/highlight.css">
+</head>
+<body>
+<header>
+  <strong>Mesh</strong>
+  <button id="model" type="button" title="Switch model"></button>
+  <span id="mode"></span>
+  <span id="usage"></span>
+</header>
+
+<main id="scroller" tabindex="-1">
+  <div id="transcript"></div>
+  <div id="working" hidden><i></i><i></i><i></i></div>
+  <div id="questions"></div>
+</main>
+
+<footer>
+  <button id="latest" type="button" hidden>Jump to latest</button>
+  <div id="queued"></div>
+  <div id="completions" role="listbox" aria-label="Completions" hidden></div>
+  <form id="composer">
+    <textarea id="input" rows="1" placeholder="Message Mesh, or type / for commands" aria-label="Message" autofocus></textarea>
+    <button id="stop" type="button" title="Stop (Esc)" hidden>Stop</button>
+    <button id="send" type="submit" title="Send (Enter). Shift+Enter adds a line.">Send</button>
+  </form>
+</footer>
+
+<div id="notice" role="status" hidden></div>
+<script src="/app.js"></script>
+</body>
+</html>

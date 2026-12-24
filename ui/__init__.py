@@ -56,6 +56,14 @@ class UI(ABC):
         """Shows a streamed reply. Returns (content, reasoning)."""
 
     @abstractmethod
+    def tool_call(self, name: str, args: str, debug_mode: bool = False) -> Any:
+        """Shows that the model called a tool. Returns a handle for `tool_result`."""
+
+    @abstractmethod
+    def tool_result(self, handle: Any, name: str, result: Any, debug_mode: bool = False) -> None:
+        """Shows what the tool returned."""
+
+    @abstractmethod
     def clear(self) -> None:
         """Clears the visible output."""
 

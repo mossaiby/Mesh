@@ -17,6 +17,7 @@ Semantic styles:
     muted    - de-emphasized/secondary text (maps to rich's built-in "dim")
     tool     - highlighted tool names during tool call dispatch and result display
 """
+from rich.color import ColorSystem
 from rich.console import Console
 from rich.theme import Theme
 
@@ -37,3 +38,21 @@ MESH_THEME = Theme(
 
 # Single shared console instance
 console = Console(theme=MESH_THEME)
+
+
+def redirect_console(file, width: int, height: int = 50):
+    """
+    Sends everything printed through the shared console to `file`, as ANSI text with
+    full colors. Used by front ends that are not a terminal. Returns a function that
+    undoes it. The instance itself is changed because every module imported it by name.
+    """
+    changes = {"_file": file, "_width": width, "_height": height, "_force_terminal": True,
+               "_color_system": ColorSystem.TRUECOLOR, "legacy_windows": False}
+    saved = {name: getattr(console, name) for name in changes}
+
+    def apply(values):
+        for name, value in values.items():
+            setattr(console, name, value)
+
+    apply(changes)
+    return lambda: apply(saved)

@@ -8,7 +8,8 @@ from rich.markup import escape
 from rich.text import Text
 
 from glyphs import (
-    ANGLE_RIGHT, ARROW_DOWN, ARROW_UP, QUESTION, RADIO_OFF, RADIO_ON, TRIANGLE_DOWN, TRIANGLE_UP,
+    ANGLE_RIGHT, ARROW_DOWN, ARROW_UP, LIGHTNING, QUESTION, RADIO_OFF, RADIO_ON, TRIANGLE_DOWN,
+    TRIANGLE_UP, WRENCH,
 )
 from render.stream_renderer import StreamRenderer
 from theme import console
@@ -186,6 +187,16 @@ class TerminalUI(UI):
     async def render_stream(self, chunks: AsyncGenerator[Dict[str, Any], None],
                             debug_mode: bool = False) -> Tuple[str, str]:
         return await StreamRenderer().render_stream(chunks, debug_mode=debug_mode)
+
+    def tool_call(self, name: str, args: str, debug_mode: bool = False) -> None:
+        title = f"[brand]{WRENCH} DEBUG - Tool Request:[/brand]" if debug_mode \
+            else f"[accent]{LIGHTNING} Tool Request:[/accent]"
+        console.print(f"{title} [tool]{escape(name)}[/tool]([dim]{escape(args)}[/dim])")
+
+    def tool_result(self, handle: Any, name: str, result: Any, debug_mode: bool = False) -> None:
+        if debug_mode:
+            console.print(f"[brand]{WRENCH} DEBUG - Tool Result ([tool]{escape(name)}[/tool]):[/brand]")
+            console.print(result, markup=False)
 
     def clear(self) -> None:
         console.clear()
