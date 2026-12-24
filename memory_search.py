@@ -2,7 +2,7 @@ import json
 from typing import Dict, Any
 from config import ConfigManager
 from providers import get_provider
-from render.stream_renderer import StreamRenderer
+from ui import get_ui
 from theme import console
 from glyphs import CHECK_BOX, MAG_LEFT
 from local_search import embedding_search, DEFAULT_MIN_SCORE
@@ -76,7 +76,7 @@ async def semantic_memory_search(
         return {"status": "error", "method": "llm", "matches": [], "answer": None, "error": f"Configuration error: {e}"}
 
     provider = get_provider(model_cfg, provider_cfg, config_mgr)
-    renderer = StreamRenderer()
+    renderer = get_ui()
 
     if verbose:
         console.print(f"[brand]{MAG_LEFT} Searching memory for:[/brand] {query}")

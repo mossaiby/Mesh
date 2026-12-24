@@ -4,6 +4,7 @@ import types
 import pytest
 
 import inference_coordinator as ic
+import ui.terminal as term
 from inference_coordinator import InferenceCoordinator
 
 
@@ -16,15 +17,6 @@ class _Logger:
 
     def log_assistant_response(self, *a, **k):
         pass
-
-
-class _Renderer:
-    async def render_stream(self, gen, debug_mode=False):
-        text = ""
-        async for chunk in gen:
-            if chunk["type"] == "content":
-                text += chunk["value"]
-        return text, ""
 
 
 class _Provider:
@@ -64,7 +56,7 @@ def _setup(monkeypatch, max_turns, provider):
     engine = types.SimpleNamespace(
         config_mgr=mgr, messages=[{"role": "user", "content": "go"}], is_running=True, tools_enabled=True,
         tool_registry=types.SimpleNamespace(get_schemas=lambda: [{"function": {"name": "t"}}], mode_blocked_tools=set()),
-        session_logger=_Logger(), renderer=_Renderer(), debug_mode=False, tool_orchestrator=orch,
+        session_logger=_Logger(), debug_mode=False, tool_orchestrator=orch,
         session_prompt_tokens=0, session_completion_tokens=0, session_cached_tokens=0, session_cost_usd=0.0,
     )
 
@@ -79,8 +71,8 @@ def _setup(monkeypatch, max_turns, provider):
 def _keys(monkeypatch, *keys):
     seq = list(keys)
     asked = []
-    monkeypatch.setattr(ic.sys.stdin, "isatty", lambda: True, raising=False)
-    monkeypatch.setattr(ic, "_read_single_key", lambda: asked.append(1) or seq.pop(0))
+    monkeypatch.setattr(term.sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(term, "read_key", lambda: asked.append(1) or seq.pop(0))
     return asked
 
 
@@ -138,8 +130,8 @@ def test_no_prompt_when_finishing_exactly_on_last_turn(monkeypatch):
 def test_non_interactive_stops_without_prompt(monkeypatch):
     prov = _Provider()
     coord, engine, orch = _setup(monkeypatch, 2, prov)
-    monkeypatch.setattr(ic.sys.stdin, "isatty", lambda: False, raising=False)
-    monkeypatch.setattr(ic, "_read_single_key", lambda: pytest.fail("must not prompt"))
+    monkeypatch.setattr(term.sys.stdin, "isatty", lambda: False, raising=False)
+    monkeypatch.setattr(term, "read_key", lambda: pytest.fail("must not prompt"))
     asyncio.run(coord.process_inference())
     assert prov.calls == 2
 
@@ -147,12 +139,12 @@ def test_non_interactive_stops_without_prompt(monkeypatch):
 def test_ctrl_c_at_prompt_stops_and_keeps_history(monkeypatch):
     prov = _Provider()
     coord, engine, orch = _setup(monkeypatch, 1, prov)
-    monkeypatch.setattr(ic.sys.stdin, "isatty", lambda: True, raising=False)
+    monkeypatch.setattr(term.sys.stdin, "isatty", lambda: True, raising=False)
 
     def boom():
         raise KeyboardInterrupt()
 
-    monkeypatch.setattr(ic, "_read_single_key", boom)
+    monkeypatch.setattr(term, "read_key", boom)
     asyncio.run(coord.process_inference())
     assert prov.calls == 1
     assert engine.messages[-1]["role"] == "tool"   # work kept, not rolled back

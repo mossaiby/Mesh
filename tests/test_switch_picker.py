@@ -2,6 +2,7 @@ import asyncio
 import types
 
 import commands.model_commands as mc
+from ui.terminal import TerminalUI
 from config import MeshConfig, ModelConfig, ProviderConfig
 
 
@@ -35,8 +36,8 @@ def test_switch_picks_provider_then_model(monkeypatch):
     chosen = {}
     calls = []
 
-    def fake_picker(items, title, initial_idx=0):
-        calls.append((list(items), title, initial_idx))
+    async def fake_picker(self, title, items, initial=0):
+        calls.append((list(items), title, initial))
         if len(calls) == 1:  # provider step: alphabetical, auto last
             assert items[0].startswith("Alpha") and items[1].startswith("Zeta")
             assert "Auto-Routing" in items[-1]
@@ -51,7 +52,7 @@ def test_switch_picks_provider_then_model(monkeypatch):
         def get_active_model_and_provider(self):
             return cfg.models[chosen["k"]], cfg.providers[cfg.models[chosen["k"]].provider]
 
-    monkeypatch.setattr(mc, "_interactive_item_picker", fake_picker)
+    monkeypatch.setattr(TerminalUI, "pick", fake_picker)
     asyncio.run(mc.cmd_switch(types.SimpleNamespace(config_mgr=Mgr()), []))
     assert chosen["k"] == "alpha:z"
     assert calls[0][2] == 1  # starts on the active model's provider (Zeta)
@@ -62,7 +63,7 @@ def test_switch_escape_returns_to_providers(monkeypatch):
     state = {"n": 0}
     chosen = {}
 
-    def fake_picker(items, title, initial_idx=0):
+    async def fake_picker(self, title, items, initial=0):
         state["n"] += 1
         if state["n"] == 1:
             return items[0]
@@ -79,6 +80,6 @@ def test_switch_escape_returns_to_providers(monkeypatch):
         def get_active_model_and_provider(self):
             return cfg.models[chosen["k"]], cfg.providers[cfg.models[chosen["k"]].provider]
 
-    monkeypatch.setattr(mc, "_interactive_item_picker", fake_picker)
+    monkeypatch.setattr(TerminalUI, "pick", fake_picker)
     asyncio.run(mc.cmd_switch(types.SimpleNamespace(config_mgr=Mgr()), []))
     assert chosen["k"] == "zeta:a"

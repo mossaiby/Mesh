@@ -20,6 +20,7 @@ from python_executor import python_executor
 import sandbox
 import windows_sandbox
 from theme import console
+from ui import get_ui
 from glyphs import BRAIN, BULLET, CHECK, EM_DASH, HAMMER_WRENCH, LIGHTNING, MAG_RIGHT, MEMO, NO_ENTRY, POSTBOX, ROCKET, SLEEP, SNAKE, VS16
 
 
@@ -765,12 +766,6 @@ async def cmd_dream(engine: Any, args: List[str]):
             console.print("[dim]Nothing worth extracting from this conversation.[/dim]")
             return
 
-        def prompt_selection() -> str:
-            try:
-                return input("Selection > ").strip()
-            except (EOFError, KeyboardInterrupt):
-                return ""
-
         def resolve_indices(raw: str, count: int) -> set:
             raw = raw.lower().strip()
             if raw in ("all", "a", "y", "yes"):
@@ -785,7 +780,6 @@ async def cmd_dream(engine: Any, args: List[str]):
                         indices.add(idx)
             return indices
 
-        loop = asyncio.get_running_loop()
         applied_notes = applied_memory = applied_skills = 0
 
         if notes:
@@ -793,7 +787,7 @@ async def cmd_dream(engine: Any, args: List[str]):
             for i, n in enumerate(notes, 1):
                 console.print(f"  {i}. {n}")
             console.print("[dim]Enter numbers to save (e.g. 1,3), 'all', or 'none':[/dim]")
-            raw = await loop.run_in_executor(None, prompt_selection)
+            raw = await get_ui().ask_text("Selection") or ""
             chosen = resolve_indices(raw, len(notes))
             for i in sorted(chosen):
                 _append_notes(f"- {notes[i]}")
@@ -804,7 +798,7 @@ async def cmd_dream(engine: Any, args: List[str]):
             for i, m in enumerate(memory_items, 1):
                 console.print(f"  {i}. [accent]{m['key']}[/accent] = {m['value']}")
             console.print("[dim]Enter numbers to save (e.g. 1,3), 'all', or 'none':[/dim]")
-            raw = await loop.run_in_executor(None, prompt_selection)
+            raw = await get_ui().ask_text("Selection") or ""
             chosen = resolve_indices(raw, len(memory_items))
             if chosen:
                 mem = _load_memory()
@@ -820,7 +814,7 @@ async def cmd_dream(engine: Any, args: List[str]):
                 dup_tag = " [warning](exists - will be overwritten)[/warning]" if s["name"] in existing_names else ""
                 console.print(f"  {i}. [accent]{s['name']}[/accent]{dup_tag} - {s['description']}")
             console.print("[dim]Enter numbers to save (e.g. 1,3), 'all', or 'none':[/dim]")
-            raw = await loop.run_in_executor(None, prompt_selection)
+            raw = await get_ui().ask_text("Selection") or ""
             chosen = resolve_indices(raw, len(skills))
             for i in chosen:
                 s = skills[i]

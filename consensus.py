@@ -1,7 +1,7 @@
 from typing import Dict, Any, Optional
 from config import ConfigManager
 from providers import get_provider
-from render.stream_renderer import StreamRenderer
+from ui import get_ui
 from theme import console
 from glyphs import SCALES, VS16
 
@@ -39,7 +39,7 @@ async def get_consensus(
 
     console.print(f"\n[brand]{SCALES}{VS16}  Multi-Model Consensus Loop:[/brand] Auditing proposal using [accent]{a_model}[/accent]...")
 
-    renderer = StreamRenderer()
+    renderer = get_ui()
 
     # Stage 1: Auditor Pass
     try:

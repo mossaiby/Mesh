@@ -1,5 +1,4 @@
 import asyncio
-import sys
 import time
 from typing import Optional, List, Dict, Any
 from providers import get_provider
@@ -7,7 +6,7 @@ from pricing import pricing_manager
 from compaction import maybe_auto_compact, estimate_tokens, count_text_tokens
 import router
 from theme import console
-from tools.ask_tool import _read_single_key
+from ui import get_ui
 from glyphs import NO_ENTRY, SHUFFLE, TABS
 
 
@@ -30,10 +29,6 @@ class InferenceCoordinator:
         return self.engine.config_mgr
 
     @property
-    def renderer(self):
-        return self.engine.renderer
-
-    @property
     def tool_registry(self):
         return self.engine.tool_registry
 
@@ -51,32 +46,14 @@ class InferenceCoordinator:
             f"\n[warning]{NO_ENTRY} Reached the limit of {max_turns} assistant turn(s) for this prompt "
             f"and the model has not finished.[/warning]"
         )
-        if not sys.stdin.isatty():
+        if not get_ui().interactive:
             console.print("[dim]Non-interactive session: stopping. Raise `turns.engine` in config.json to allow more turns.[/dim]\n")
             return False
 
-        console.print(
-            f"[accent]Continue for another {max_turns} turn(s)?[/accent] "
-            f"[label][C][/label]ontinue / [label][S][/label]top [dim](Enter = continue, Esc = stop)[/dim]"
-        )
-
-        def ask() -> bool:
-            while True:
-                try:
-                    key = _read_single_key()
-                except (KeyboardInterrupt, EOFError):
-                    return False
-                except Exception:
-                    return False
-                k = (key or "").lower()
-                if k in ("c", "y", "enter"):
-                    return True
-                if k in ("s", "n", "q", "escape"):
-                    return False
-
-        loop = asyncio.get_running_loop()
         try:
-            should_continue = await loop.run_in_executor(None, ask)
+            should_continue = await get_ui().confirm(
+                f"Continue for another {max_turns} turn(s)?", yes="Continue", no="Stop"
+            )
         except (KeyboardInterrupt, asyncio.CancelledError):
             should_continue = False
 
@@ -188,7 +165,7 @@ class InferenceCoordinator:
                 console.print(f"\n[info]Assistant ({model_cfg.name} via {provider_cfg.name}) >[/info]")
 
                 try:
-                    response_text, reasoning_text = await self.renderer.render_stream(
+                    response_text, reasoning_text = await get_ui().render_stream(
                         chunk_generator(),
                         debug_mode=self.engine.debug_mode
                     )

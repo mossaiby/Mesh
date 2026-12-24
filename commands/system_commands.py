@@ -9,6 +9,7 @@ import project_rules
 import hooks
 import jobs
 from theme import console
+from ui import get_ui
 from version import __version__
 from glyphs import BULLET, CHECK, EM_DASH, SMALL_TRIANGLE_RIGHT
 
@@ -872,7 +873,7 @@ async def cmd_new(engine: Any, args: List[str]):
 
 
 async def cmd_clear(engine: Any, args: List[str]):
-    console.clear()
+    get_ui().clear()
 
 
 async def cmd_retry(engine: Any, args: List[str]):

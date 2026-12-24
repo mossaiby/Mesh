@@ -3,7 +3,7 @@ import os
 import sys
 from typing import Optional, List, Dict, Any
 from config import ConfigManager
-from render.stream_renderer import StreamRenderer
+from ui import get_ui
 from tools import (
     ToolRegistry,
     CalculatorTool,
@@ -77,7 +77,6 @@ class MeshEngine:
     """
     def __init__(self):
         self.config_mgr = ConfigManager()
-        self.renderer = StreamRenderer()
         self.tool_registry = ToolRegistry()
         self.session_logger = SessionLogger(
             filepath=self.config_mgr.config.logging.filepath,
@@ -406,7 +405,7 @@ class MeshEngine:
             # Hand it back as a value and re-raise it below, in the caller's
             # own frame, where run()'s except clause can catch it.
             try:
-                return await self.prompt_session.get_input_async(), None
+                return await get_ui().read_prompt(self), None
             except (KeyboardInterrupt, EOFError) as e:
                 return None, type(e)
 

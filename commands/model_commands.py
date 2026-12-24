@@ -2,15 +2,12 @@ import asyncio
 import fnmatch
 import os
 import re
-import sys
 from typing import List, Optional, Any, Dict
-from rich.live import Live
-from rich.text import Text
 from config import API_TYPES, normalize_api_type
 from providers import fetch_models_details, resolve_api_type
-from tools.ask_tool import _read_single_key
+from ui import get_ui
 from theme import console
-from glyphs import ANGLE_RIGHT, ARROW_DOWN, ARROW_UP, BULLET, CHECK, CROSS, EM_DASH, MAG_LEFT, RADIO_OFF, RADIO_ON, SHUFFLE, TRIANGLE_DOWN, TRIANGLE_UP
+from glyphs import BULLET, CHECK, CROSS, EM_DASH, MAG_LEFT, SHUFFLE
 
 
 # Canonical context-size ladder offered in menus and CLI completions.
@@ -42,72 +39,6 @@ def _sorted_model_keys(cfg: Any, provider: Optional[str] = None) -> List[str]:
     """Model keys ordered alphabetically by display name (then key), optionally for one provider."""
     keys = [k for k, m in cfg.models.items() if provider is None or m.provider == provider]
     return sorted(keys, key=lambda k: (cfg.models[k].name.lower(), k.lower()))
-
-
-def _interactive_item_picker(items: List[str], title: str, initial_idx: int = 0) -> Optional[str]:
-    """Helper to render an interactive arrow-key picker for selecting an item from a list."""
-    if not items:
-        return None
-    if not sys.stdin.isatty():
-        console.print(f"[accent]{title}:[/accent]")
-        for idx, item in enumerate(items, 1):
-            console.print(f"  {idx}. {item}")
-        raw = input("Choice > ").strip()
-        if raw.isdigit() and 1 <= int(raw) <= len(items):
-            return items[int(raw) - 1]
-        return raw if raw else None
-
-    current_idx = initial_idx if 0 <= initial_idx < len(items) else 0
-    max_visible = 15
-
-    def render_menu(selected_idx: int) -> Text:
-        total = len(items)
-        if total <= max_visible:
-            scroll_offset = 0
-            visible_count = total
-        else:
-            scroll_offset = max(0, min(selected_idx - max_visible // 2, total - max_visible))
-            visible_count = max_visible
-
-        lines = [f"\n[success]{title}:[/success]", f"[dim]Use {ARROW_UP}/{ARROW_DOWN} Arrow Keys to navigate, Enter to select:[/dim]\n"]
-
-        if scroll_offset > 0:
-            lines.append(f"  [dim]{TRIANGLE_UP} ... ({scroll_offset} items above)[/dim]")
-
-        for idx in range(scroll_offset, scroll_offset + visible_count):
-            item = items[idx]
-            if idx == selected_idx:
-                lines.append(f"  [accent]{ANGLE_RIGHT} {RADIO_ON} {item}[/accent]")
-            else:
-                lines.append(f"    [dim]{RADIO_OFF} {item}[/dim]")
-
-        remaining = total - (scroll_offset + visible_count)
-        if remaining > 0:
-            lines.append(f"  [dim]{TRIANGLE_DOWN} ... ({remaining} items below)[/dim]")
-
-        return Text.from_markup("\n".join(lines))
-
-    try:
-        with Live(render_menu(current_idx), console=console, auto_refresh=False, vertical_overflow="visible") as live:
-            while True:
-                live.update(render_menu(current_idx), refresh=True)
-                try:
-                    key = _read_single_key()
-                except (Exception, KeyboardInterrupt):
-                    return None
-
-                if key == "up":
-                    current_idx = (current_idx - 1) % len(items)
-                elif key == "down":
-                    current_idx = (current_idx + 1) % len(items)
-                elif key == "enter":
-                    break
-                elif key == "escape":
-                    return None
-
-        return items[current_idx]
-    except (KeyboardInterrupt, Exception):
-        return None
 
 
 def _infer_tags_for_model(model_id: str) -> List[str]:
@@ -169,13 +100,9 @@ async def infer_context_window(
             pass
 
     # 4. Interactive User Selection Menu (8K to 2M)
-    loop = asyncio.get_running_loop()
-    menu_items = [label for _, label in COMMON_CONTEXT_SIZES]
-    prompt_title = f"Select Context Window Size for Model '{model_id}'"
-    
-    selected_label = await loop.run_in_executor(
-        None,
-        lambda: _interactive_item_picker(menu_items, prompt_title)
+    selected_label = await get_ui().pick(
+        f"Select Context Window Size for Model '{model_id}'",
+        [label for _, label in COMMON_CONTEXT_SIZES]
     )
 
     if selected_label:
@@ -212,6 +139,28 @@ def _extract_api_flag(args: List[str]) -> tuple:
         remaining.append(a)
         i += 1
     return remaining, api_type
+
+
+async def _prompt_new_provider() -> Dict[str, str]:
+    """Asks for the settings of a new provider. Returns {} if cancelled or incomplete."""
+    ui = get_ui()
+    console.print("\n[label]Set up a New Provider:[/label]")
+    key = ((await ui.ask_text("Provider Key (e.g. deepseek, vllm, local)")) or "").lower()
+    if not key:
+        return {}
+    default_env = f"{key.upper().replace('-', '_')}_API_KEY"
+    details = {"key": key}
+    for field, label, default in (
+        ("name", f"Display Name (default: '{key.title()}')", key.title()),
+        ("url", "Base URL (e.g. https://api.deepseek.com/v1)", ""),
+        ("env", f"API Key Env Variable (default: '{default_env}')", default_env),
+        ("api", f"API type ({', '.join(API_TYPES)}; default: 'auto')", "auto"),
+    ):
+        answer = await ui.ask_text(label)
+        if answer is None or not (answer or default):
+            return {}
+        details[field] = answer or default
+    return details
 
 
 async def cmd_providers(engine: Any, args: List[str]):
@@ -277,25 +226,7 @@ async def cmd_providers(engine: Any, args: List[str]):
         
         # Interactive addition if no positional arguments provided
         if not sub_args:
-            def prompt_interactive() -> Dict[str, str]:
-                try:
-                    console.print("\n[label]Set up a New Provider:[/label]")
-                    key = input("Provider Key (e.g. deepseek, vllm, local) > ").strip().lower()
-                    if not key:
-                        return {}
-                    name = input(f"Display Name (default: '{key.title()}') > ").strip() or key.title()
-                    url = input("Base URL (e.g. https://api.deepseek.com/v1) > ").strip()
-                    if not url:
-                        return {}
-                    default_env = f"{key.upper().replace('-', '_')}_API_KEY"
-                    env_var = input(f"API Key Env Variable (default: '{default_env}') > ").strip() or default_env
-                    api_in = input(f"API type ({', '.join(API_TYPES)}; default: 'auto') > ").strip() or "auto"
-                    return {"key": key, "name": name, "url": url, "env": env_var, "api": api_in}
-                except (KeyboardInterrupt, EOFError):
-                    return {}
-
-            loop = asyncio.get_running_loop()
-            details = await loop.run_in_executor(None, prompt_interactive)
+            details = await _prompt_new_provider()
             if not details or not details.get("key") or not details.get("url"):
                 console.print("[warning]Provider setup cancelled.[/warning]")
                 return
@@ -774,7 +705,6 @@ async def cmd_switch(engine: Any, args: List[str]):
         )
         provider_labels = {provider_label(k): k for k in provider_keys}
         provider_items = list(provider_labels.keys()) + [AUTO_LABEL]
-        loop = asyncio.get_running_loop()
         selected_key = None
 
         while selected_key is None:
@@ -784,10 +714,7 @@ async def cmd_switch(engine: Any, args: List[str]):
             elif active_key in models_dict and models_dict[active_key].provider in provider_keys:
                 p_initial = provider_keys.index(models_dict[active_key].provider)
 
-            chosen = await loop.run_in_executor(
-                None,
-                lambda: _interactive_item_picker(provider_items, "Select a Provider (or Auto-Routing Mode)", p_initial),
-            )
+            chosen = await get_ui().pick("Select a Provider (or Auto-Routing Mode)", provider_items, p_initial)
             if not chosen:
                 console.print("[warning]Switch cancelled.[/warning]")
                 return
@@ -809,10 +736,7 @@ async def cmd_switch(engine: Any, args: List[str]):
             m_initial = m_keys.index(active_key) if active_key in m_keys else 0
             p_name = cfg.providers[p_key].name if p_key in cfg.providers else p_key
 
-            m_chosen = await loop.run_in_executor(
-                None,
-                lambda: _interactive_item_picker(m_items, f"Select a Model from {p_name} (Esc to go back)", m_initial),
-            )
+            m_chosen = await get_ui().pick(f"Select a Model from {p_name} (Esc to go back)", m_items, m_initial)
             if m_chosen and m_chosen in m_labels:
                 selected_key = m_labels[m_chosen]
             # Esc / empty input -> loop back to the provider list

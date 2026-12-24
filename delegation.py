@@ -4,7 +4,7 @@ from typing import Dict, Any, List, Optional
 from rich.markup import escape
 from config import ConfigManager
 from providers import get_provider
-from render.stream_renderer import StreamRenderer
+from ui import get_ui
 from theme import console
 from glyphs import ARROW_TIP_RIGHT, CHECK_BOX, OUTBOX, VS16, WARNING
 
@@ -104,7 +104,7 @@ async def run_delegated_task(
             return {"status": "error", "error": f"Configuration error: {e}", "tool_calls": [], "turns_used": 0, "depth": depth}
 
         provider = get_provider(model_cfg, provider_cfg, config_mgr)
-        renderer = StreamRenderer()
+        renderer = get_ui()
 
         tool_call_log: List[Dict[str, Any]] = []
         turns_used = 0

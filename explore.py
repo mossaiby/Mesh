@@ -3,7 +3,7 @@ import json
 from typing import Dict, Any, List, Optional
 from config import ConfigManager
 from providers import get_provider
-from render.stream_renderer import StreamRenderer
+from ui import get_ui
 import delegation
 from theme import console
 from glyphs import BRAIN, PLAY, TREE, WRENCH
@@ -66,7 +66,7 @@ async def generate_dynamic_strategies(
     try:
         model_cfg, provider_cfg = config_mgr.get_active_model_and_provider()
         provider = get_provider(model_cfg, provider_cfg, config_mgr)
-        renderer = StreamRenderer()
+        renderer = get_ui()
 
         raw_text, _ = await renderer.render_stream(provider.stream_chat(prompt))
         data = _safe_parse_json(raw_text)
@@ -147,7 +147,7 @@ async def explore_branches(
     try:
         model_cfg, provider_cfg = config_mgr.get_active_model_and_provider()
         provider = get_provider(model_cfg, provider_cfg, config_mgr)
-        renderer = StreamRenderer()
+        renderer = get_ui()
 
         synthesis_text, _ = await renderer.render_stream(provider.stream_chat(messages))
 

@@ -1,7 +1,7 @@
 from typing import Dict, Any, Optional
 from config import ConfigManager
 from providers import get_provider
-from render.stream_renderer import StreamRenderer
+from ui import get_ui
 
 
 ADVISOR_SYSTEM_PROMPT = (
@@ -49,7 +49,7 @@ async def get_advice(
     ]
 
     try:
-        renderer = StreamRenderer()
+        renderer = get_ui()
         advice, _ = await renderer.render_stream(provider.stream_chat(messages))
     except Exception as e:
         return {"status": "error", "error": f"Advisor consultation failed: {e}"}
